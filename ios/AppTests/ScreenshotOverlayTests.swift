@@ -31,6 +31,24 @@ import TapLateCore
         #expect(base.hasMixedInk)
     }
 
+    @Test func `source bitmap stays visible when zooming or shifting translated content`() throws {
+        let size = CGSize(width: 350, height: 900)
+        let bitmap = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let backdrop = ScreenshotBackdrop(page: ScreenshotPage(image: bitmap))
+        backdrop.show(CGRect(x: 0, y: 200, width: 350, height: 125))
+        let original = try #require(backdrop.subviews.first)
+        #expect((original.subviews.first as? UIImageView)?.image === bitmap)
+        let source = CGRect(x: 0, y: 200, width: 350, height: 700)
+        backdrop.setSlices([.init(source: source, destination: source.offsetBy(dx: 0, dy: 90))])
+        backdrop.show(CGRect(x: 0, y: 300, width: 350, height: 100))
+        let shifted = try #require(backdrop.subviews.first)
+        #expect(shifted.frame.minY == 290)
+        #expect(shifted.subviews.first?.frame.minY == -200)
+    }
+
     @Test func `wrapped translated labels preserve attributed ink and the complete result`() throws {
         let translation = "I have read and agree to the Privacy and Service Agreement"
         let label = OverlayTextLabel()

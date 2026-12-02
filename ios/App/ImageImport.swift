@@ -28,7 +28,7 @@ enum ImageImport {
               ] as CFDictionary) != nil else {
             throw ImageImportError.invalid
         }
-        if CGImageSourceGetType(image) as String? == "public.png" {
+        if let type = CGImageSourceGetType(image), type as String == "public.png" {
             // ImageIO can report a nonincremental PNG source as complete after
             // reading the header. Require the complete PNG end chunk as well.
             let iend: [UInt8] = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]

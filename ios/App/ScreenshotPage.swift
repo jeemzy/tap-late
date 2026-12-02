@@ -72,7 +72,7 @@ import UIKit
     }
 
     func show(_ rect: CGRect) {
-        let visible = rect.insetBy(dx: 0, dy: min(750, rect.height))
+        let visible = rect.insetBy(dx: 0, dy: -min(750, rect.height))
         var lower = 0
         var upper = pieces.count
         while lower < upper {
