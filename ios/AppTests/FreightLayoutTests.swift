@@ -27,7 +27,7 @@ import TapLateCore
         translations["other"] = .init(source: unrelated.rawText, translation: "Other")
         let layout = TranslationOverlay(size: CGSize(width: 350, height: 300), regions: regions,
                                         results: translations, minimumFont: 14, appearance: { _ in style },
-                                        isClear: { rect, _ in !rect.intersects(CGRect(x: 82, y: 94, width: 8, height: 13)) })
+                                        isClear: { rect, _ in !rect.intersects(CGRect(x: 58, y: 94, width: 10, height: 13)) })
         let placements = try source.map { try #require(layout.labels[$0]) }
         for (index, label) in placements.enumerated() {
             #expect(label.text.string == labels[index])

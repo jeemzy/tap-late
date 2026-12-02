@@ -53,6 +53,33 @@ import TapLateCore
         try insert(session, image: image, delivery: true)
     }
 
+    func insertStitch(_ session: ScreenshotSession, page: CapturedPage) throws {
+        let payload = try JSONEncoder().encode(session)
+        let destination = stitchDirectory(session.id)
+        try FileManager.default.moveItem(at: page.directory, to: destination)
+        do {
+            context.insert(SavedSession(session: session, payload: payload))
+            try context.save()
+        } catch {
+            context.rollback()
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+    }
+
+    func tileURLs(_ id: UUID, count: Int) -> [URL] {
+        let folder = stitchDirectory(id)
+        return (0..<count).map { folder.appendingPathComponent("\($0).png") }
+    }
+
+    func thumbnailURL(_ session: ScreenshotSession) -> URL {
+        session.tileHeights == nil ? imageURL(session.id) : stitchDirectory(session.id).appendingPathComponent("0.png")
+    }
+
+    private func stitchDirectory(_ id: UUID) -> URL {
+        directory.appendingPathComponent(id.uuidString).appendingPathExtension("stitch")
+    }
+
     func hasReceivedCapture(_ id: UUID) throws -> Bool {
         try context.fetchCount(FetchDescriptor<ReceivedCapture>(predicate: #Predicate { $0.id == id })) > 0
     }
@@ -86,7 +113,7 @@ import TapLateCore
     // Metadata commits first. A restart can finish unlinking images after an interruption.
     func cleanOrphanImages(keeping ids: Set<UUID>) throws {
         for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        where file.pathExtension == "png" {
+        where ["png", "stitch"].contains(file.pathExtension) {
             if let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent), !ids.contains(id) {
                 try FileManager.default.removeItem(at: file)
             }

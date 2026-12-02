@@ -38,7 +38,11 @@ enum ApplePreference: String, CaseIterable {
     }
 
     func recognize(_ session: ScreenshotSession) async throws -> [TextRegion] {
-        try await VisionRecognition.regions(url: repository.imageURL(session.id), width: session.width, height: session.height)
+        if let heights = session.tileHeights {
+            let urls = repository.tileURLs(session.id, count: heights.count)
+            return try await VisionRecognition.regions(width: session.width, tileHeights: heights, urls: urls)
+        }
+        return try await VisionRecognition.regions(url: repository.imageURL(session.id), width: session.width, height: session.height)
     }
 
     func translate(_ regions: [TextRegion], configuration: EngineConfiguration,
@@ -114,6 +118,42 @@ enum VisionRecognition {
 
     @concurrent static func regions(in image: CGImage) async throws -> [TextRegion] {
         try recognize(image, width: image.width, height: image.height)
+    }
+
+    @concurrent static func regions(width: Int, tileHeights: [Int], urls: [URL]) async throws -> [TextRegion] {
+        let padding = 104
+        var accumulated: [TextRegion] = []
+        var top = 0
+        for (index, height) in tileHeights.enumerated() {
+            try Task.checkCancellation()
+            let preceding = index > 0 ? min(padding, tileHeights[index - 1]) : 0
+            let origin = top - preceding
+            let end = top + height
+            let regions = try autoreleasepool {
+                let image = try StitchRaster.ocrWindow(width: width, heights: tileHeights, urls: urls, index: index, padding: padding)
+                return try recognize(image, width: width, height: image.height)
+            }
+            // OCR sees the full line on both sides of a tile seam. Assign it
+            // to the tile containing its center, with a second geometric check
+            // for the occasional observation whose center shifts across the seam.
+            for region in regions where Double(top) <= region.frame.midY + Double(origin) &&
+                                        region.frame.midY + Double(origin) < Double(end) {
+                let rect = region.frame.offsetBy(dx: 0, dy: CGFloat(origin))
+                let duplicate = accumulated.reversed().prefix(while: { $0.frame.midY > rect.minY - CGFloat(padding) }).contains { previous in
+                    guard previous.rawText == region.rawText else { return false }
+                    let overlap = previous.frame.intersection(rect)
+                    return !overlap.isEmpty && overlap.width * overlap.height > min(previous.frame.width * previous.frame.height, rect.width * rect.height) * 0.54
+                }
+                if !duplicate {
+                    accumulated.append(TextRegion(id: String(format: "r%03d", accumulated.count + 1), rawText: region.rawText,
+                                                  confidence: region.confidence,
+                                                  rect: PixelRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height),
+                                                  appearance: region.appearance))
+                }
+            }
+            top = end
+        }
+        return accumulated
     }
 
     private static func recognize(_ image: CGImage, width: Int, height: Int) throws -> [TextRegion] {

@@ -1,6 +1,6 @@
 # Native iPhone app
 
-The native app is separate from the PC-hosted website. It provides a screenshot AppIntent, single-image Photos import, Vision OCR, Apple Fast Chinese-to-English translation, native Liquid Glass controls, and a persistent processing queue. It does not need the PC after installation.
+The native app is separate from the PC-hosted website. It provides a screenshot AppIntent, single-image Photos import, manual screenshot stitching, LiveContainer handoff, Vision OCR, Apple Fast Chinese-to-English translation, native Liquid Glass controls, and a persistent processing queue. It does not need the PC after installation.
 
 ## Install with SideStore
 
@@ -37,11 +37,29 @@ Capture must happen **before** the tap-late action opens the app. The app action
 
 For a simpler Back Tap-only Shortcut, use **Take Screenshot → Translate Screenshot**. The supplied-input branch is useful for other Shortcut callers. This guide describes manual setup; the repository does not promise an automatically signed `.shortcut` download.
 
+### Back Tap inside LiveContainer
+
+Launch the tap-late guest once to create `Documents/Translate Inbox`. In LiveContainer, hold **tap-late**, choose the intended container if asked, then choose **Add to Home Screen → Copy Launch URL**. Keep the inbox and launch URL pointed at that same container. [LiveContainer launch URL guide](https://livecontainer.github.io/docs/guides/add-to-home-screen#method-2-launch-url-shortcut)
+
+1. In Shortcuts, add **Take Screenshot**.
+2. Add **Current Date**, then **Format Date** with Custom format `yyyyMMdd-HHmmss-SSS`. Add **Random Number** from 1 to 999999999.
+3. Add **Set Name**. Set its input to the screenshot magic variable from step 1. Set the name to `capture-[Formatted Date]-[Random Number].png`, inserting the two magic variables.
+4. Add **Save File** with the renamed screenshot as input. Turn off **Ask Where to Save** and choose the guest’s **Documents → Translate Inbox**. For a private guest this is typically **On My iPhone → LiveContainer → Data → Application → [guest folder] → Documents → Translate Inbox**. The tap-late setup screen shows the guest folder name. Leave **Overwrite If File Exists** off.
+5. Add **Open URLs** and paste the launch URL. Run the Shortcut once and confirm it opens the screenshot. In **Settings → Accessibility → Touch → Back Tap**, assign it to Double Tap or Triple Tap.
+
+tap-late reads completed images from the inbox on launch, on return, and while it stays open. Each unique filename creates its own Session. The app removes the inbox copy once its Session is saved. To send an existing image, select one in **Photos** or **Files**, tap **Share → LiveContainer → tap-late**, and choose the intended guest if offered. If a cloud item fails to open, download it to the iPhone and share it again.
+
+## Stitch screenshots
+
+Choose **Stitch screenshots** on the home screen and select two to twelve images of a scrolling page. The review starts in pick order. Use **Edit** to drag or remove items, or use **Auto-sort** to propose the visual order. Inspect the joins before tapping **Stitch & translate**.
+
+Open a join preview to adjust where either screenshot ends or starts, then tap **Use this join**. Choose **Edge to edge** to keep both original edges. If neighboring crops remove the entire middle image, adjust either of the joins around it. The finished page opens at screen width from the top. It keeps zoom, Original, translation and tap-to-inspect, and appears once in History.
+
 ## Read and recover a translation
 
 - The original opens immediately. Queued, reading, translating, download-needed, empty, and failed states explain progress.
 - Pinch and pan natively. Use the layers control for original/translated view. Tap a text region for selectable original/full translation and copy controls in the details island. Zoom small text areas before tapping if necessary.
-- The overlay fits each translation inside its source line and uses colors sampled from the screenshot. When Apple can carry a color change through translation, distinct phrases keep their colors. Long lines can show an ellipsis. Tap them to read the full translation.
+- The translated view uses nearby whitespace and wraps English text. Crowded controls may move into extra rows. Scroll to continue reading. Tap a translated label to inspect its original region. The Original view keeps the screenshot layout, and translated text keeps the sampled colors where available.
 - Every capture is saved; work runs in capture order. The newest original opens immediately while earlier captures finish. History shows the status of unfinished captures; **Open last screenshot** returns to the latest one.
 - First results can appear progressively. **Retry unfinished regions** keeps completed work and recognized geometry. **Translate again** starts a replacement, keeping the previous complete result visible until the replacement succeeds.
 - Leaving the app does not guarantee background completion. Work is checkpointed and resumed when you return. An unavailable engine never automatically switches to another provider.

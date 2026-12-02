@@ -62,6 +62,12 @@ import UIKit
         return id
     }
 
+    func importStitch(_ page: CapturedPage) throws {
+        guard let coordinator else { throw CocoaError(.fileWriteUnknown) }
+        latestAdmission += 1
+        openSessionID = try coordinator.captureStitch(page)
+    }
+
     func acceptFileURL(_ url: URL) {
         guard url.isFileURL else { return }
         guard let inbox else { error = "Translate Inbox is unavailable. Reopen tap-late and share the image again."; return }
@@ -112,9 +118,11 @@ import UIKit
 
     func seedPreviewIfNeeded() {
         #if DEBUG
-        guard isPreview, let coordinator, coordinator.sessions.isEmpty else { return }
+        guard isPreview, !ProcessInfo.processInfo.arguments.contains("--stitch-review"),
+              let coordinator, coordinator.sessions.isEmpty else { return }
         do {
-            let image = PreviewEngine.image()
+            let image = PreviewEngine.freightDirection.map { PreviewEngine.freightImage(horizontal: $0) }
+                ?? PreviewEngine.image()
             let id = try coordinator.capture(image)
             if ProcessInfo.processInfo.arguments.contains("--missing-original"), let repository {
                 try FileManager.default.removeItem(at: repository.imageURL(id))

@@ -102,6 +102,12 @@ struct ScreenshotViewer: View {
                             }
                         }
                     }
+                    if model.isPreview && ProcessInfo.processInfo.arguments.contains("--warm-inbox"), let inbox = model.inbox {
+                        Button("Save two inbox captures") {
+                            do { try PreviewEngine.enqueueInboxCaptures(inbox) }
+                            catch { model.error = error.localizedDescription }
+                        }
+                    }
                     #endif
                     Menu("Translate again", systemImage: "arrow.clockwise") {
                         ForEach(ApplePreference.allCases, id: \.self) { preference in
@@ -125,7 +131,15 @@ struct ScreenshotViewer: View {
         .task(id: sessionID) {
             loading = true
             defer { loading = false }
-            if let url = model.repository?.imageURL(sessionID), let image = UIImage(contentsOfFile: url.path) { page = ScreenshotPage(image: image) }
+            guard let repository = model.repository, let session else { return }
+            if let heights = session.tileHeights {
+                let urls = repository.tileURLs(sessionID, count: heights.count)
+                if !urls.isEmpty, urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) {
+                    page = ScreenshotPage(width: session.width, heights: heights, urls: urls)
+                }
+            } else if let image = UIImage(contentsOfFile: repository.imageURL(sessionID).path) {
+                page = ScreenshotPage(image: image)
+            }
         }
     }
 

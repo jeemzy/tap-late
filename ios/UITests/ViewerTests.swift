@@ -56,6 +56,97 @@ import UIKit
         XCTAssertTrue(app.descendants(matching: .any)["open-last-screenshot"].waitForExistence(timeout: 5))
     }
 
+    func testFreightLabelsMatchSourceInTheHorizontalSelector() {
+        checkFreightLabels("--freight-horizontal", attachment: "freight-horizontal")
+    }
+
+    func testFreightLabelsMatchSourceInTheVerticalSelector() {
+        checkFreightLabels("--freight-vertical", attachment: "freight-vertical")
+    }
+
+    private func checkFreightLabels(_ direction: String, attachment: String) {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", direction]
+        app.launch()
+        let labels = ["Sea transport", "Air transport", "Railway shipping", "Qatar Airways", "Back to China"]
+        let last = app.buttons["region-freight-4"]
+        let ready = expectation(for: NSPredicate(format: "label CONTAINS %@", labels[4]), evaluatedWith: last)
+        wait(for: [ready], timeout: 15)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = attachment
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        for (index, label) in labels.enumerated() {
+            let item = app.buttons["region-freight-\(index)"]
+            XCTAssertTrue(item.isHittable)
+            item.tap()
+            XCTAssertEqual(app.staticTexts["detail-translation"].label, label)
+            app.buttons["close-details"].tap()
+        }
+        XCTAssertTrue(app.buttons["region-price"].exists)
+        app.buttons["toggle-original"].tap()
+        XCTAssertTrue(app.buttons["region-freight-0"].isHittable)
+        XCTAssertEqual(app.buttons["toggle-original"].label, "Show translations")
+    }
+
+    func testActiveInboxAutomaticallyOpensNewestOfTwoCaptures() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--warm-inbox"]
+        app.launch()
+        let region = app.buttons["region-r001"]
+        XCTAssertTrue(region.waitForExistence(timeout: 20))
+        app.buttons["More"].tap()
+        app.buttons["Save two inbox captures"].tap()
+        let newest = expectation(for: NSPredicate(format: "label == %@", "红色, Red"), evaluatedWith: region)
+        wait(for: [newest], timeout: 20)
+        XCTAssertGreaterThan(try redPixelFraction(app.screenshot()), 0.08)
+        goBack(app)
+        XCTAssertTrue(app.buttons["open-last-screenshot"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "history-session").count, 3)
+    }
+
+    func testStitchReviewStaysOpenUntilSubmittedAndOpensScrollablePage() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--stitch-review"]
+        app.launch()
+        app.buttons["choose-stitch"].tap()
+        let submit = app.buttons["submit-stitch"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 15))
+        app.buttons["Auto-sort"].tap()
+        XCTAssertTrue(app.navigationBars["Review stitch"].exists)
+        for index in 1...2 {
+            let join = app.buttons["stitch-join-\(index)"]
+            if !join.isHittable { app.swipeUp() }
+            XCTAssertTrue(join.waitForExistence(timeout: 5))
+            join.tap()
+            if index == 1 {
+                app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.93)
+                app.buttons["confirm-stitch-join"].tap()
+            } else {
+                app.buttons["Edge to edge"].tap()
+            }
+            goBack(app)
+        }
+        XCTAssertTrue(submit.isEnabled)
+        submit.tap()
+        let canvas = app.scrollViews["screenshot-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        let top = app.buttons["region-r004"]
+        let ready = expectation(for: NSPredicate(format: "label CONTAINS %@", "Top label"), evaluatedWith: top)
+        wait(for: [ready], timeout: 15)
+        XCTAssertTrue(top.isHittable)
+        app.buttons["toggle-original"].tap()
+        XCTAssertEqual(app.buttons["toggle-original"].label, "Show translations")
+        canvas.swipeUp()
+        XCTAssertFalse(app.buttons["region-r004"].isHittable)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "stitched-page-scrolled"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        goBack(app)
+        XCTAssertEqual(app.buttons.matching(identifier: "history-session").count, 1)
+    }
+
     // B has a solid red panel covering about a fifth of its image; A has none.
     private func redPixelFraction(_ screenshot: XCUIScreenshot) throws -> Double {
         let size = 64

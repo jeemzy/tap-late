@@ -114,7 +114,7 @@ final class LiveFrameSampler {
         }
         let original = UIImage(cgImage: image)
         let layout = TranslationOverlay(size: original.size, regions: regions, results: results,
-                                        minimumFont: (nearby ? 19 : 14) / scale,
+                                        minimumFont: max(14, content.width * 0.063) / scale,
                                         appearance: { $0.appearance },
                                         isClear: { ScreenshotInk.isClear(image, in: $0, background: $1) })
         let viewportHeight = min(content.height / scale, layout.height)

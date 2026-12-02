@@ -17,11 +17,62 @@ import TapLateCore
         TextRegion(id: "r007", rawText: "推荐使用第三方一键登录", confidence: 0.98, rect: PixelRect(x: 24, y: 625, width: 330, height: 24))
     ]
 
+    private static let freightText = ["Sea transport", "Air transport", "Railway shipping", "Qatar Airways", "Back to China"]
+
+    static var freightDirection: Bool? {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--freight-horizontal") { return true }
+        if arguments.contains("--freight-vertical") { return false }
+        return nil
+    }
+
+    private static func freightRegions(horizontal: Bool) -> [TextRegion] {
+        let originals = ["海运", "空运", "铁路运输", "卡塔尔航空", "回中国"]
+        return originals.enumerated().map { index, text in
+            let active = index == 0
+            let background = active ? TextInk(red: 229, green: 247, blue: 239) : TextInk(red: 255, green: 255, blue: 255)
+            let foreground = active ? TextInk(red: 19, green: 101, blue: 64) : TextInk(red: 31, green: 31, blue: 31)
+            return TextRegion(id: "freight-\(index)", rawText: text, confidence: 1,
+                              rect: .init(x: horizontal ? Double(20 + 76 * index) : 43,
+                                          y: horizontal ? 204 : Double(160 + 54 * index), width: 60, height: 17),
+                              appearance: TextAppearance(background: background, foreground: foreground))
+        } + [TextRegion(id: "price", rawText: "¥29", confidence: 1,
+                        rect: .init(x: 327, y: horizontal ? 267 : 214, width: 47, height: 21))]
+    }
+
+    static func freightImage(horizontal: Bool) -> CapturedImage {
+        let size = CGSize(width: 420, height: 830)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            let title: [NSAttributedString.Key: Any] = [.font: UIFont.boldSystemFont(ofSize: 24), .foregroundColor: UIColor.black]
+            ("Shipping method" as NSString).draw(at: CGPoint(x: 20, y: 88), withAttributes: title)
+            for region in freightRegions(horizontal: horizontal) {
+                let box = region.frame
+                let color = region.appearance?.foreground.uiColor ?? UIColor.black
+                if let appearance = region.appearance {
+                    appearance.background.uiColor.setFill()
+                    UIBezierPath(roundedRect: box.insetBy(dx: -4, dy: -7), cornerRadius: 5).fill()
+                }
+                (region.rawText as NSString).draw(at: box.origin, withAttributes: [.font: UIFont.systemFont(ofSize: 13), .foregroundColor: color])
+            }
+            UIColor.systemOrange.setFill()
+            UIBezierPath(ovalIn: CGRect(x: horizontal ? 82 : 123, y: horizontal ? 207 : 271, width: 9, height: 9)).fill()
+            ("Shipping options may vary by order." as NSString).draw(at: CGPoint(x: 20, y: 500),
+                                                                     withAttributes: [.font: UIFont.systemFont(ofSize: 15)])
+        }
+        return CapturedImage(data: image, width: 420, height: 830)
+    }
+
     private static var pixelScale: Double { ProcessInfo.processInfo.arguments.contains("--large-image") ? 3 : 1 }
     private var firstSessionID: UUID?
     func recognize(_ session: ScreenshotSession) async throws -> [TextRegion] {
+        if let direction = Self.freightDirection { return Self.freightRegions(horizontal: direction) }
         if firstSessionID == nil { firstSessionID = session.id }
-        let second = ProcessInfo.processInfo.arguments.contains("--warm-capture") && session.id != firstSessionID
+        let args = ProcessInfo.processInfo.arguments
+        let second = (args.contains("--warm-capture") || args.contains("--warm-inbox")) && session.id != firstSessionID
         return Self.regions.map { region in
             let r = region.rect, scale = Self.pixelScale
             let source = second && region.id == "r001" ? "红色" : region.rawText
@@ -31,6 +82,13 @@ import TapLateCore
     }
     func translate(_ regions: [TextRegion], configuration: EngineConfiguration,
                    emit: @MainActor (String, RegionTranslation) throws -> Void) async throws {
+        if Self.freightDirection != nil {
+            for region in regions {
+                let translation = Int(region.id.replacingOccurrences(of: "freight-", with: "")).map { Self.freightText[$0] } ?? region.rawText
+                try emit(region.id, RegionTranslation(source: region.rawText, translation: translation))
+            }
+            return
+        }
         let agreement = "I agree to the Privacy Policy"
         let range = (agreement as NSString).range(of: "Privacy Policy")
         let blue = TextInk(red: 32, green: 122, blue: 222)
@@ -59,6 +117,38 @@ import TapLateCore
         var intent = TranslateScreenshotIntent()
         intent.image = IntentFile(data: image(second: true).data, filename: "second.png", type: .png)
         _ = try await intent.perform()
+    }
+
+    static func enqueueInboxCaptures(_ inbox: CaptureInbox) throws {
+        for (index, second) in [false, true].enumerated() {
+            let url = inbox.documents.appendingPathComponent("capture-\(index).png")
+            try image(second: second).data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(Double(index))], ofItemAtPath: url.path)
+        }
+    }
+
+    static func stitchPhotos(in directory: URL) async throws -> [StitchPhoto] {
+        var photos: [StitchPhoto] = []
+        for number in 1...3 {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let size = CGSize(width: 420, height: 900)
+            let data = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                for row in 0..<9 {
+                    let top = CGFloat(row * 100)
+                    UIColor(hue: CGFloat(number * 9 + row) / 39, saturation: 0.6, brightness: 0.8, alpha: 1).setFill()
+                    context.fill(CGRect(x: 82, y: top + 8, width: 254, height: 83))
+                    ("Screenshot \(number), row \(row + 1)" as NSString).draw(at: CGPoint(x: 100, y: top + 40),
+                                                                             withAttributes: [.font: UIFont.systemFont(ofSize: 20)])
+                }
+            }
+            let url = directory.appendingPathComponent("fixture-\(number).png")
+            try data.write(to: url)
+            photos.append(try await StitchRaster.prepare(url, in: directory))
+        }
+        return photos
     }
 
     static func image(second: Bool = false) -> CapturedImage {

@@ -18,7 +18,7 @@ struct SessionHistory: View {
                 ForEach(group.sessions) { session in
                     Button { model.openSessionID = session.id } label: {
                         HStack {
-                            HistoryThumbnail(url: model.repository?.imageURL(session.id))
+                            HistoryThumbnail(url: model.repository?.thumbnailURL(session))
                             VStack(alignment: .leading) {
                                 Text(session.createdAt, format: .dateTime.hour().minute().second())
                                 Text(session.attempt.state.displayName).font(.caption).foregroundStyle(.secondary)

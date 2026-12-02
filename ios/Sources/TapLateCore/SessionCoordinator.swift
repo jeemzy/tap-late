@@ -13,11 +13,26 @@ public struct CapturedImage: Sendable {
     }
 }
 
+public struct CapturedPage: Sendable {
+    public let directory: URL
+    public let width: Int
+    public let tileHeights: [Int]
+
+    public var height: Int { tileHeights.reduce(0, +) }
+
+    public init(directory: URL, width: Int, tileHeights: [Int]) {
+        self.directory = directory
+        self.width = width
+        self.tileHeights = tileHeights
+    }
+}
+
 public struct ScreenshotSession: Identifiable, Codable, Sendable {
     public let id: UUID
     public let createdAt: Date
     public let width: Int
     public let height: Int
+    public let tileHeights: [Int]?
     public var groupID: UUID?
     // Retains the burst's submission time when its newest image is individually deleted.
     public var lastGroupSubmission: Date?
@@ -35,12 +50,12 @@ public struct ScreenshotSession: Identifiable, Codable, Sendable {
 
     public var displayedResults: [String: RegionTranslation] { completeResults ?? attempt.results }
 
-    public init(id: UUID, createdAt: Date, width: Int, height: Int, attempt: TranslationAttempt) {
-        self.id = id; self.createdAt = createdAt; self.width = width; self.height = height; self.attempt = attempt
+    public init(id: UUID, createdAt: Date, width: Int, height: Int, attempt: TranslationAttempt, tileHeights: [Int]? = nil) {
+        self.id = id; self.createdAt = createdAt; self.width = width; self.height = height; self.attempt = attempt; self.tileHeights = tileHeights
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, createdAt, width, height, regions, recognized, attempt, completeResults, currencyChoices, groupID, lastGroupSubmission
+        case id, createdAt, width, height, regions, recognized, attempt, completeResults, currencyChoices, groupID, lastGroupSubmission, tileHeights
     }
 
     public init(from decoder: any Decoder) throws {
@@ -51,6 +66,7 @@ public struct ScreenshotSession: Identifiable, Codable, Sendable {
         lastGroupSubmission = try values.decodeIfPresent(Date.self, forKey: .lastGroupSubmission)
         width = try values.decode(Int.self, forKey: .width)
         height = try values.decode(Int.self, forKey: .height)
+        tileHeights = try values.decodeIfPresent([Int].self, forKey: .tileHeights)
         regions = try values.decodeIfPresent([TextRegion].self, forKey: .regions) ?? []
         recognized = try values.decodeIfPresent(Bool.self, forKey: .recognized) ?? false
         attempt = try values.decodeIfPresent(TranslationAttempt.self, forKey: .attempt) ?? TranslationAttempt(configuration: .init(), order: 0)
@@ -62,6 +78,7 @@ public struct ScreenshotSession: Identifiable, Codable, Sendable {
 @MainActor public protocol SessionRepository {
     func load() throws -> [ScreenshotSession]
     func insert(_ session: ScreenshotSession, image: Data) throws
+    func insertStitch(_ session: ScreenshotSession, page: CapturedPage) throws
     func insertDelivery(_ session: ScreenshotSession, image: Data) throws
     func hasReceivedCapture(_ id: UUID) throws -> Bool
     func update(_ session: ScreenshotSession) throws
@@ -70,6 +87,10 @@ public struct ScreenshotSession: Identifiable, Codable, Sendable {
 }
 
 extension SessionRepository {
+    public func insertStitch(_ session: ScreenshotSession, page: CapturedPage) throws {
+        throw CocoaError(.featureUnsupported)
+    }
+
     public func insertDelivery(_ session: ScreenshotSession, image: Data) throws {
         try insert(session, image: image)
     }
@@ -130,14 +151,34 @@ public struct HistoryGroup: Identifiable {
         guard !image.data.isEmpty, image.width > 0, image.height > 0 else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        return try admit(width: image.width, height: image.height, override: override, receivedAt: receivedAt,
+                         id: captureID ?? UUID(), tileHeights: nil) { session in
+            if captureID == nil { try repository.insert(session, image: image.data) }
+            else { try repository.insertDelivery(session, image: image.data) }
+        }
+    }
+
+    @discardableResult public func captureStitch(_ page: CapturedPage) throws -> UUID {
+        guard page.width > 0, !page.tileHeights.isEmpty,
+              page.tileHeights.allSatisfy({ (1...1_024).contains($0) }), page.tileHeights.count <= 256 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return try admit(width: page.width, height: page.height, override: nil, receivedAt: nil,
+                         id: UUID(), tileHeights: page.tileHeights) {
+            try repository.insertStitch($0, page: page)
+        }
+    }
+
+    private func admit(width: Int, height: Int, override: EngineConfiguration?, receivedAt: Date?,
+                       id: UUID, tileHeights: [Int]?, insert: (ScreenshotSession) throws -> Void) throws -> UUID {
         let order = (sessions.map { $0.attempt.order }.max() ?? 0) + 1
         let attempt = TranslationAttempt(configuration: override ?? defaultConfiguration, order: order)
         let date = receivedAt ?? clock()
-        var session = ScreenshotSession(id: captureID ?? UUID(), createdAt: date, width: image.width, height: image.height, attempt: attempt)
+        var session = ScreenshotSession(id: id, createdAt: date, width: width, height: height,
+                                        attempt: attempt, tileHeights: tileHeights)
         let latest = groups.first
         session.groupID = latest.flatMap { date.timeIntervalSince($0.newest) < 600 ? $0.id : nil } ?? session.id
-        if captureID == nil { try repository.insert(session, image: image.data) }
-        else { try repository.insertDelivery(session, image: image.data) }
+        try insert(session)
         sessions.append(session)
         startWorker()
         return session.id

@@ -16,6 +16,8 @@ import TapLateCore
 struct HomeView: View {
     @Bindable var model: AppModel
     @State private var photo: PhotosPickerItem?
+    @State private var stitchSelection: [PhotosPickerItem] = []
+    @State private var stitchRequest: StitchRequest?
     @State private var importing = false
     @State private var settingsPresented = false
     @Environment(\.scenePhase) private var scenePhase
@@ -36,6 +38,16 @@ struct HomeView: View {
                         Label("Choose a screenshot", systemImage: "photo")
                     }
                     .disabled(importing || model.coordinator == nil)
+                    #if DEBUG
+                    if model.isPreview && ProcessInfo.processInfo.arguments.contains("--stitch-review") {
+                        Button {
+                            stitchRequest = StitchRequest(selection: [], useFixture: true)
+                        } label: { Label("Stitch screenshots", systemImage: "rectangle.portrait.on.rectangle.portrait") }
+                        .accessibilityIdentifier("choose-stitch")
+                    } else { stitchPicker }
+                    #else
+                    stitchPicker
+                    #endif
                     if let coordinator = model.coordinator, coordinator.storageError == nil, let latest = coordinator.sessions.last {
                         Button { model.openSessionID = latest.id } label: {
                             Label("Open last screenshot", systemImage: "rectangle.on.rectangle")
@@ -68,6 +80,7 @@ struct HomeView: View {
                 }
             }
             .sheet(isPresented: $settingsPresented) { SettingsView(model: model) }
+            .sheet(item: $stitchRequest) { StitchReview(request: $0, model: model) }
             .navigationDestination(isPresented: Binding(
                 get: { model.openSessionID != nil },
                 set: { if !$0 { model.openSessionID = nil } }
@@ -90,7 +103,17 @@ struct HomeView: View {
             }
         }
         .onOpenURL { model.acceptFileURL($0) }
-        .onChange(of: model.openSessionID) { _, id in if id != nil { settingsPresented = false } }
+        .onChange(of: model.openSessionID) { _, id in
+            if id != nil {
+                settingsPresented = false
+                stitchRequest = nil
+            }
+        }
+        .onChange(of: stitchSelection) { _, selection in
+            guard !selection.isEmpty else { return }
+            stitchRequest = StitchRequest(selection: selection)
+            stitchSelection = []
+        }
         .onChange(of: model.coordinator?.sessions.map(\.id)) { _, ids in
             if let id = model.openSessionID, ids?.contains(id) != true { model.openSessionID = nil }
         }
@@ -115,5 +138,14 @@ struct HomeView: View {
                 }
             }
         } message: { Text(model.error ?? "Try again.") }
+    }
+
+    private var stitchPicker: some View {
+        PhotosPicker(selection: $stitchSelection, maxSelectionCount: StitchRaster.maxSelection,
+                     selectionBehavior: .ordered, matching: .images, preferredItemEncoding: .current) {
+            Label("Stitch screenshots", systemImage: "rectangle.portrait.on.rectangle.portrait")
+        }
+        .disabled(importing || model.coordinator == nil)
+        .accessibilityIdentifier("choose-stitch")
     }
 }
