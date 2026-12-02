@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import TapLateCore
 
@@ -28,6 +29,7 @@ struct ScreenshotCanvas: UIViewRepresentable {
         context.coordinator.canvas = canvas
         context.coordinator.backdrop = backdrop
         context.coordinator.fitWidth = page.stitched
+        context.coordinator.sourceHeight = page.size.height
         scroll.onLayout = { [weak coordinator = context.coordinator] in coordinator?.fitIfNeeded() }
         return scroll
     }
@@ -56,7 +58,9 @@ struct ScreenshotCanvas: UIViewRepresentable {
             let label = c.layout?.labels[region.id]
             button.frame = label?.frame ?? c.layout?.sourceFrame(region) ?? region.frame
             button.backgroundColor = label?.appearance.background.uiColor ?? .clear
-            button.overlay.frame = button.bounds
+            let padding = label?.padding ?? 0
+            button.overlay.frame = button.bounds.insetBy(dx: padding, dy: padding)
+            button.layer.cornerRadius = padding
             button.overlay.display(label?.text)
             button.layer.borderWidth = selectedID == region.id ? 3 : 0
             button.layer.borderColor = UIColor.systemBlue.cgColor
@@ -86,11 +90,13 @@ struct ScreenshotCanvas: UIViewRepresentable {
         var canvas: UIView?
         var backdrop: ScreenshotBackdrop?
         var fitWidth = false
+        var sourceHeight: CGFloat = 0
         var layout: TranslationOverlay?
         private var lastRegions: [TextRegion] = []
         private var lastResults: [String: RegionTranslation] = [:]
         private var lastTranslated: Bool?
         private var eraseViews: [UIView] = []
+        private var whitespaceTiles: [Int: CGImage] = [:]
         var buttons: [String: OverlayButton] = [:]
         var onSelect: ((String) -> Void)?
         var selection: String?
@@ -108,16 +114,24 @@ struct ScreenshotCanvas: UIViewRepresentable {
             lastRegions = regions
             lastResults = results
             lastTranslated = translated
-            var tileIndex: Int?
-            var pixels: CGImage?
             func source(_ rect: CGRect) -> (CGImage, CGRect)? {
                 guard let index = page.tiles.firstIndex(where: { $0.frame.contains(rect) }) else { return nil }
-                if index != tileIndex {
-                    tileIndex = index
-                    pixels = page.tileImage(index)?.cgImage
+                let tile = page.tiles[index]
+                let local = rect.offsetBy(dx: 0, dy: -tile.frame.minY)
+                if let pixels = tile.image?.cgImage { return (pixels, local) }
+
+                // Repeated translation updates only need a small geometry sample,
+                // so the full-resolution tiles stay in the scroll view's cache.
+                if whitespaceTiles[index] == nil, let url = tile.url,
+                   let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+                    whitespaceTiles[index] = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 360
+                    ] as CFDictionary)
                 }
-                guard let pixels else { return nil }
-                return (pixels, rect.offsetBy(dx: 0, dy: -page.tiles[index].frame.minY))
+                guard let pixels = whitespaceTiles[index] else { return nil }
+                return (pixels, local.applying(CGAffineTransform(scaleX: CGFloat(pixels.width) / tile.frame.width,
+                                                                  y: CGFloat(pixels.height) / tile.frame.height)))
             }
 
             // Normalize to the available iPhone width so short source labels never
@@ -145,15 +159,12 @@ struct ScreenshotCanvas: UIViewRepresentable {
                 return view
             } ?? [])
             let newSize = CGSize(width: page.size.width, height: layout?.height ?? page.size.height)
-            let wasFitWidth = fitWidth
-            fitWidth = page.stitched || newSize.height > page.size.height
             if canvas.bounds.size != newSize {
                 let zoom = scroll.zoomScale
                 let offset = scroll.contentOffset
                 canvas.bounds.size = newSize
                 canvas.center = CGPoint(x: newSize.width * zoom / 2, y: newSize.height * zoom / 2)
                 scroll.contentSize = CGSize(width: newSize.width * zoom, height: newSize.height * zoom)
-                if wasFitWidth != fitWidth { viewport = .zero }
                 refreshInsets(preservingOffset: true)
                 scroll.contentOffset.y = min(max(offset.y, -scroll.contentInset.top),
                                              max(-scroll.contentInset.top, scroll.contentSize.height - scroll.bounds.height + scroll.contentInset.bottom))
@@ -175,7 +186,7 @@ struct ScreenshotCanvas: UIViewRepresentable {
             let availableWidth = max(1, scroll.bounds.width - safeInsets.left - safeInsets.right)
             let availableHeight = max(1, scroll.bounds.height - safeInsets.top - safeInsets.bottom)
             let widthScale = availableWidth / canvas.bounds.width
-            let scale = fitWidth ? widthScale : min(widthScale, availableHeight / canvas.bounds.height)
+            let scale = fitWidth ? widthScale : min(widthScale, availableHeight / sourceHeight)
             scroll.minimumZoomScale = scale
             scroll.maximumZoomScale = max(scale * 8, 2)
             scroll.setZoomScale(scale, animated: false)

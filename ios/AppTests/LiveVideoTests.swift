@@ -45,6 +45,40 @@ import TapLateCore
         #expect(labels[48 * 96 / 300 * 96 + 12] < 5)
     }
 
+    @Test func expandedFreightSelectorStaysReadableInTheFloatingVideoFrame() async throws {
+        let size = CGSize(width: 420, height: 236)
+        let english = ["Sea transport", "Air transport", "Railway shipping", "Qatar Airways", "Back to China"]
+        let chinese = ["海运", "空运", "铁路运输", "卡塔尔航空", "回中国"]
+        let white = TextInk(red: 255, green: 255, blue: 255)
+        let black = TextInk(red: 0, green: 0, blue: 0)
+        let regions = chinese.enumerated().map { index, text in
+            TextRegion(id: String(index), rawText: text, confidence: 1,
+                       rect: .init(x: Double(24 + index * 77), y: 145, width: 58, height: 17),
+                       appearance: TextAppearance(background: white, foreground: black))
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = try #require(UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            for region in regions {
+                (region.rawText as NSString).draw(at: region.frame.origin, withAttributes: [.font: UIFont.systemFont(ofSize: 13)])
+            }
+        }.cgImage)
+        let results = Dictionary(uniqueKeysWithValues: zip(regions, english).map { region, label in
+            (region.id, RegionTranslation(source: region.rawText, translation: label))
+        })
+        let rendered = try #require(LiveVideo.sample(image: image, regions: regions, results: results, nearby: true))
+        let frame = try #require(rendered.withUnsafeSampleBuffer { buffer -> CGImage? in
+            guard let pixels = buffer.imageBuffer else { return nil }
+            let image = CIImage(cvPixelBuffer: pixels)
+            return CIContext().createCGImage(image, from: image.extent)
+        })
+        let text = try await VisionRecognition.regions(in: frame)
+            .map(\.rawText).joined(separator: " ").lowercased()
+        for label in english { #expect(text.contains(label.lowercased())) }
+    }
+
     @Test func nearbyWindowHasAnOuterGreenRimAndInnerBlackRimWithClearContent() throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

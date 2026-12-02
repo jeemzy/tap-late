@@ -73,7 +73,14 @@ import UIKit
 
     func show(_ rect: CGRect) {
         let visible = rect.insetBy(dx: 0, dy: min(750, rect.height))
-        let wanted = Set(pieces.indices.filter { pieces[$0].destination.intersects(visible) })
+        var lower = 0
+        var upper = pieces.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if pieces[middle].destination.maxY <= visible.minY { lower = middle + 1 }
+            else { upper = middle }
+        }
+        let wanted = Set(pieces.indices.dropFirst(lower).prefix { pieces[$0].destination.minY < visible.maxY })
         let tiles = Set(wanted.map { pieces[$0].tile })
         visibleImages = visibleImages.filter { tiles.contains($0.key) }
         CATransaction.begin()

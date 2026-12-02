@@ -117,7 +117,12 @@ struct StitchReview: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working) }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if !photos.isEmpty { EditButton().disabled(working) }
+                    if !photos.isEmpty {
+                        Button(editMode.isEditing ? "Done" : "Edit") {
+                            withAnimation { editMode = editMode.isEditing ? .inactive : .active }
+                        }
+                        .disabled(working)
+                    }
                 }
             }
             .safeAreaInset(edge: .bottom) {

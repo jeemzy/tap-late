@@ -143,8 +143,9 @@ final class LiveFrameSampler {
         }
         for label in layout.labels.values where label.frame.intersects(viewport) {
             ctx.setFillColor(label.appearance.background.uiColor.cgColor)
-            ctx.fill(label.frame)
-            label.text.draw(with: label.frame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+            ctx.addPath(CGPath(roundedRect: label.frame, cornerWidth: label.padding, cornerHeight: label.padding, transform: nil))
+            ctx.fillPath()
+            label.text.draw(with: label.textFrame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }
         ctx.restoreGState()
         return true
