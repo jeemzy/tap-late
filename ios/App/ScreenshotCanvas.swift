@@ -30,7 +30,10 @@ struct ScreenshotCanvas: UIViewRepresentable {
         context.coordinator.backdrop = backdrop
         context.coordinator.fitWidth = page.stitched
         context.coordinator.sourceHeight = page.size.height
-        scroll.onLayout = { [weak coordinator = context.coordinator] in coordinator?.fitIfNeeded() }
+        scroll.onLayout = { [weak coordinator = context.coordinator] in
+            coordinator?.fitIfNeeded()
+            coordinator?.refreshBackdrop()
+        }
         return scroll
     }
 
@@ -172,8 +175,12 @@ struct ScreenshotCanvas: UIViewRepresentable {
         }
 
         func refreshBackdrop() {
-            guard let scroll, let canvas else { return }
-            backdrop?.show(scroll.convert(scroll.bounds, to: canvas))
+            guard let scroll, let canvas, scroll.bounds.width > 0, scroll.bounds.height > 0 else { return }
+            let scale = scroll.zoomScale
+            let visible = CGRect(x: (scroll.contentOffset.x - canvas.frame.minX) / scale,
+                                 y: (scroll.contentOffset.y - canvas.frame.minY) / scale,
+                                 width: scroll.bounds.width / scale, height: scroll.bounds.height / scale)
+            backdrop?.show(visible)
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }

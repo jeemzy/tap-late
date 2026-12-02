@@ -56,15 +56,15 @@ import UIKit
         XCTAssertTrue(app.descendants(matching: .any)["open-last-screenshot"].waitForExistence(timeout: 5))
     }
 
-    func testFreightLabelsMatchSourceInTheHorizontalSelector() {
-        checkFreightLabels("--freight-horizontal", attachment: "freight-horizontal")
+    func testFreightLabelsMatchSourceInTheHorizontalSelector() throws {
+        try checkFreightLabels("--freight-horizontal", attachment: "freight-horizontal")
     }
 
-    func testFreightLabelsMatchSourceInTheVerticalSelector() {
-        checkFreightLabels("--freight-vertical", attachment: "freight-vertical")
+    func testFreightLabelsMatchSourceInTheVerticalSelector() throws {
+        try checkFreightLabels("--freight-vertical", attachment: "freight-vertical")
     }
 
-    private func checkFreightLabels(_ direction: String, attachment: String) {
+    private func checkFreightLabels(_ direction: String, attachment: String) throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", direction]
         app.launch()
@@ -72,7 +72,11 @@ import UIKit
         let last = app.buttons["region-freight-4"]
         let ready = expectation(for: NSPredicate(format: "label CONTAINS %@", labels[4]), evaluatedWith: last)
         wait(for: [ready], timeout: 15)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        let output = app.screenshot()
+        XCTAssertGreaterThan(try matchingPixelFraction(output, size: 160) { r, g, b in
+            r > 215 && g > 65 && g < 185 && b < 90
+        }, 0, "The original selector icon remains visible")
+        let screenshot = XCTAttachment(screenshot: output)
         screenshot.name = attachment
         screenshot.lifetime = .keepAlways
         add(screenshot)
@@ -105,7 +109,7 @@ import UIKit
         XCTAssertEqual(app.buttons.matching(identifier: "history-session").count, 3)
     }
 
-    func testStitchReviewStaysOpenUntilSubmittedAndOpensScrollablePage() {
+    func testStitchReviewStaysOpenUntilSubmittedAndOpensScrollablePage() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--stitch-review"]
         app.launch()
@@ -139,7 +143,11 @@ import UIKit
         XCTAssertEqual(app.buttons["toggle-original"].label, "Show translations")
         canvas.swipeUp()
         XCTAssertFalse(app.buttons["region-r004"].isHittable)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let output = app.screenshot()
+        XCTAssertGreaterThan(try matchingPixelFraction(output) { r, g, b in
+            max(r, g, b) - min(r, g, b) > 40
+        }, 0.1, "The stitched page shows its source pixels after scrolling")
+        let attachment = XCTAttachment(screenshot: output)
         attachment.name = "stitched-page-scrolled"
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -149,7 +157,11 @@ import UIKit
 
     // B has a solid red panel covering about a fifth of its image; A has none.
     private func redPixelFraction(_ screenshot: XCUIScreenshot) throws -> Double {
-        let size = 64
+        try matchingPixelFraction(screenshot) { $0 > 200 && $1 < 65 && $2 < 65 }
+    }
+
+    private func matchingPixelFraction(_ screenshot: XCUIScreenshot, size: Int = 64,
+                                       predicate: (UInt8, UInt8, UInt8) -> Bool) throws -> Double {
         var pixels = [UInt8](repeating: 0, count: size * size * 4)
         let source = try XCTUnwrap(screenshot.image.cgImage)
         try pixels.withUnsafeMutableBytes { buffer in
@@ -160,7 +172,7 @@ import UIKit
             context.draw(source, in: CGRect(x: 0, y: 0, width: size, height: size))
         }
         let red = stride(from: 0, to: pixels.count, by: 4).filter {
-            pixels[$0] > 200 && pixels[$0 + 1] < 65 && pixels[$0 + 2] < 65
+            predicate(pixels[$0], pixels[$0 + 1], pixels[$0 + 2])
         }
         return Double(red.count) / Double(size * size)
     }

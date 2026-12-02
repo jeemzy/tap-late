@@ -40,7 +40,7 @@ import UIKit
 
     private let page: ScreenshotPage
     private var pieces: [Piece] = []
-    private var visibleLayers: [Int: CALayer] = [:]
+    private var visiblePieces: [Int: UIView] = [:]
     private var visibleImages: [Int: UIImage] = [:]
 
     init(page: ScreenshotPage) {
@@ -54,8 +54,8 @@ import UIKit
     required init?(coder: NSCoder) { nil }
 
     func setSlices(_ slices: [TranslationOverlay.Slice]) {
-        for layer in visibleLayers.values { layer.removeFromSuperlayer() }
-        visibleLayers.removeAll()
+        for view in visiblePieces.values { view.removeFromSuperview() }
+        visiblePieces.removeAll()
         pieces = []
         var firstTile = 0
         for slice in slices {
@@ -83,26 +83,22 @@ import UIKit
         let wanted = Set(pieces.indices.dropFirst(lower).prefix { pieces[$0].destination.minY < visible.maxY })
         let tiles = Set(wanted.map { pieces[$0].tile })
         visibleImages = visibleImages.filter { tiles.contains($0.key) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        for index in Array(visibleLayers.keys) where !wanted.contains(index) {
-            visibleLayers.removeValue(forKey: index)?.removeFromSuperlayer()
+        for index in Array(visiblePieces.keys) where !wanted.contains(index) {
+            visiblePieces.removeValue(forKey: index)?.removeFromSuperview()
         }
-        for index in wanted where visibleLayers[index] == nil {
+        for index in wanted where visiblePieces[index] == nil {
             let piece = pieces[index]
-            guard let image = visibleImages[piece.tile] ?? page.tileImage(piece.tile),
-                  let pixels = image.cgImage else { continue }
+            guard let image = visibleImages[piece.tile] ?? page.tileImage(piece.tile) else { continue }
             visibleImages[piece.tile] = image
             let tile = page.tiles[piece.tile].frame
-            let part = CALayer()
-            part.contents = pixels
-            part.contentsRect = CGRect(x: 0, y: piece.source.minY / tile.height,
-                                       width: 1, height: piece.source.height / tile.height)
-            part.frame = piece.destination
-            part.contentsGravity = .resize
-            layer.addSublayer(part)
-            visibleLayers[index] = part
+            let clip = UIView(frame: piece.destination)
+            clip.clipsToBounds = true
+            let pixels = UIImageView(image: image)
+            pixels.frame = CGRect(x: 0, y: -piece.source.minY, width: tile.width, height: tile.height)
+            pixels.contentMode = .scaleToFill
+            clip.addSubview(pixels)
+            addSubview(clip)
+            visiblePieces[index] = clip
         }
     }
 }

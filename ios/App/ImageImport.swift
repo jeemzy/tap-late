@@ -8,7 +8,7 @@ enum ImageImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalid: "This image could not be opened. Choose a PNG or JPEG screenshot and try again."
+        case .invalid: "This image could not be opened. Choose a PNG, JPEG or HEIC screenshot and try again."
         case .tooLarge: "This image is too large. Choose a screenshot under 25 megapixels."
         }
     }
@@ -21,8 +21,18 @@ enum ImageImport {
         guard data.count <= maximumBytes else { throw ImageImportError.tooLarge }
         guard let image = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(image) == 1,
-              CGImageSourceGetStatusAtIndex(image, 0) == .statusComplete else {
+              CGImageSourceGetStatusAtIndex(image, 0) == .statusComplete,
+              CGImageSourceCreateThumbnailAtIndex(image, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 64
+              ] as CFDictionary) != nil else {
             throw ImageImportError.invalid
+        }
+        if CGImageSourceGetType(image) as String? == "public.png" {
+            // ImageIO can report a nonincremental PNG source as complete after
+            // reading the header. Require the complete PNG end chunk as well.
+            let iend: [UInt8] = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+            guard data.suffix(iend.count).elementsEqual(iend) else { throw ImageImportError.invalid }
         }
     }
 

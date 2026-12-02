@@ -48,7 +48,7 @@ import TapLateCore
         let first = root.appendingPathComponent("first.png")
         let second = root.appendingPathComponent("second.png")
         let labels = ["Pearl", "Silver", "Amber", "Copper", "Cream", "Orange", "Orchid",
-                      "Coffee", "Quartz", "Indigo", "Marine", "Lemon", "Coral", "Jade"]
+                      "Coffee", "Quartz", "Maple", "Marine", "Lemon", "Coral", "Jade"]
         let positions = [60, 130, 200, 270, 340, 410, 480, 550, 630, 700, 745, 840, 910, 990]
         for (origin, file) in [(0, first), (440, second)] {
             try image(width: width, height: height) { _ in

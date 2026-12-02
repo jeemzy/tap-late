@@ -67,12 +67,13 @@ import TapLateCore
     }
 
     private static var pixelScale: Double { ProcessInfo.processInfo.arguments.contains("--large-image") ? 3 : 1 }
-    private var firstSessionID: UUID?
+    private var recognizedIDs: [UUID] = []
     func recognize(_ session: ScreenshotSession) async throws -> [TextRegion] {
         if let direction = Self.freightDirection { return Self.freightRegions(horizontal: direction) }
-        if firstSessionID == nil { firstSessionID = session.id }
+        if !recognizedIDs.contains(session.id) { recognizedIDs.append(session.id) }
         let args = ProcessInfo.processInfo.arguments
-        let second = (args.contains("--warm-capture") || args.contains("--warm-inbox")) && session.id != firstSessionID
+        let index = recognizedIDs.firstIndex(of: session.id)
+        let second = (args.contains("--warm-capture") && index == 1) || (args.contains("--warm-inbox") && index == 2)
         return Self.regions.map { region in
             let r = region.rect, scale = Self.pixelScale
             let source = second && region.id == "r001" ? "红色" : region.rawText
