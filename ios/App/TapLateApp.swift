@@ -56,6 +56,7 @@ struct HomeView: View {
                 }
                 Section("Back Tap") {
                     Text("In Shortcuts, add Take Screenshot, then tap-late’s Translate Screenshot action. Pass the screenshot into the action.")
+                    NavigationLink("Back Tap in LiveContainer") { LiveContainerSetupView() }
                     Text("Assign that Shortcut in Settings → Accessibility → Touch → Back Tap.")
                         .foregroundStyle(.secondary)
                 }
@@ -76,11 +77,20 @@ struct HomeView: View {
                 }
             }
         }
-        .task {
+        .task { model.seedPreviewIfNeeded() }
+        .task(id: scenePhase) {
             model.coordinator?.setActive(scenePhase == .active)
-            model.seedPreviewIfNeeded()
+            guard scenePhase == .active else { return }
+            // LiveContainer can consume a launch-only URL while the guest is
+            // already active, so a scene callback alone would miss captures.
+            while !Task.isCancelled {
+                await model.scanInbox()
+                do { try await Task.sleep(for: .milliseconds(650)) }
+                catch { break }
+            }
         }
-        .onChange(of: scenePhase) { _, phase in model.coordinator?.setActive(phase == .active) }
+        .onOpenURL { model.acceptFileURL($0) }
+        .onChange(of: model.openSessionID) { _, id in if id != nil { settingsPresented = false } }
         .onChange(of: model.coordinator?.sessions.map(\.id)) { _, ids in
             if let id = model.openSessionID, ids?.contains(id) != true { model.openSessionID = nil }
         }
@@ -96,7 +106,14 @@ struct HomeView: View {
             }
         }
         .alert("Screenshot needs attention", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
-            Button("OK") { model.error = nil }
+            Button("OK", role: .cancel) { model.error = nil }
+            if model.error?.contains("The inbox copy") == true {
+                Button("Retry") {
+                    model.error = nil
+                    model.inbox?.retry()
+                    Task { await model.scanInbox() }
+                }
+            }
         } message: { Text(model.error ?? "Try again.") }
     }
 }

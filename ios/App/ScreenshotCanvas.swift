@@ -2,7 +2,7 @@ import SwiftUI
 import TapLateCore
 
 struct ScreenshotCanvas: UIViewRepresentable {
-    let image: UIImage
+    let page: ScreenshotPage
     let regions: [TextRegion]
     let results: [String: RegionTranslation]
     let translated: Bool
@@ -20,13 +20,14 @@ struct ScreenshotCanvas: UIViewRepresentable {
         scroll.accessibilityIdentifier = "screenshot-canvas"
         scroll.alwaysBounceVertical = true
         context.coordinator.scroll = scroll
-        let canvas = UIView(frame: CGRect(origin: .zero, size: image.size))
-        let original = UIImageView(image: image)
-        original.frame = canvas.bounds
-        canvas.addSubview(original)
+        let canvas = UIView(frame: CGRect(origin: .zero, size: page.size))
+        let backdrop = ScreenshotBackdrop(page: page)
+        canvas.addSubview(backdrop)
         scroll.addSubview(canvas)
-        scroll.contentSize = image.size
+        scroll.contentSize = page.size
         context.coordinator.canvas = canvas
+        context.coordinator.backdrop = backdrop
+        context.coordinator.fitWidth = page.stitched
         scroll.onLayout = { [weak coordinator = context.coordinator] in coordinator?.fitIfNeeded() }
         return scroll
     }
@@ -36,15 +37,12 @@ struct ScreenshotCanvas: UIViewRepresentable {
         c.onSelect = onSelect
         c.coveredHeight = coveredHeight
         c.coveredTopHeight = coveredTopHeight
-        let frames = Dictionary(uniqueKeysWithValues: regions.map { region in
-            let r = region.rect
-            return (region.id, CGRect(x: r.x, y: r.y, width: r.width, height: r.height))
-        })
-        let ids = Set(frames.keys)
-        let overlapping = Self.overlappingIDs(in: frames)
-        for id in Array(c.buttons.keys) where !ids.contains(id) { c.buttons.removeValue(forKey: id)?.removeFromSuperview() }
+        c.updateLayout(page: page, regions: regions, results: results, translated: translated)
+        let ids = Set(regions.map(\.id))
+        for id in Array(c.buttons.keys) where !ids.contains(id) {
+            c.buttons.removeValue(forKey: id)?.removeFromSuperview()
+        }
         for region in regions {
-            guard let frame = frames[region.id] else { continue }
             let button: OverlayButton
             if let existing = c.buttons[region.id] { button = existing }
             else {
@@ -52,35 +50,23 @@ struct ScreenshotCanvas: UIViewRepresentable {
                 button.isAccessibilityElement = true
                 button.accessibilityIdentifier = "region-" + region.id
                 button.addAction(UIAction { [weak c] _ in c?.onSelect?(region.id) }, for: .touchUpInside)
-                button.appearance = region.appearance ?? image.cgImage.flatMap { source in
-                    ScreenshotInk.sample(source, in: frame).map {
-                        TextAppearance(background: $0.background, foreground: $0.foreground)
-                    }
-                }
                 c.canvas?.addSubview(button)
                 c.buttons[region.id] = button
             }
-            button.frame = frame
-            let result = results[region.id]
-            let text = result?.translation
-            // Overlapping OCR rectangles can contain other labels. Keep those
-            // original pixels visible and provide their translations on tap.
-            if translated, !overlapping.contains(region.id), text != region.rawText,
-               let result, text != nil, let appearance = button.appearance {
-                button.backgroundColor = appearance.background.uiColor
-                button.overlay.frame = button.bounds
-                button.overlay.display(result, foreground: appearance.foreground)
-            } else {
-                button.backgroundColor = .clear
-                button.overlay.attributedText = nil
-            }
+            let label = c.layout?.labels[region.id]
+            button.frame = label?.frame ?? c.layout?.sourceFrame(region) ?? region.frame
+            button.backgroundColor = label?.appearance.background.uiColor ?? .clear
+            button.overlay.frame = button.bounds
+            button.overlay.display(label?.text)
             button.layer.borderWidth = selectedID == region.id ? 3 : 0
             button.layer.borderColor = UIColor.systemBlue.cgColor
             button.isSelected = selectedID == region.id
+            let text = results[region.id]?.translation
             button.accessibilityLabel = region.rawText + (text.map { ", " + $0 } ?? ", not translated")
             button.accessibilityHint = "Shows selectable original text and full translation"
         }
         c.fitIfNeeded()
+        c.refreshBackdrop()
         if c.selection != selectedID || c.previousCoveredHeight != coveredHeight || c.previousTopHeight != coveredTopHeight {
             let formerSelection = c.selection
             let topObstructionShrank = coveredTopHeight < c.previousTopHeight
@@ -95,25 +81,16 @@ struct ScreenshotCanvas: UIViewRepresentable {
         }
     }
 
-    static func overlappingIDs(in frames: [String: CGRect]) -> Set<String> {
-        let rows = frames.sorted { $0.value.minY < $1.value.minY }
-        var overlapping: Set<String> = []
-        for (index, current) in rows.enumerated() {
-            for next in rows.dropFirst(index + 1) {
-                if next.value.minY >= current.value.maxY { break }
-                let intersection = current.value.intersection(next.value)
-                if !intersection.isEmpty {
-                    overlapping.insert(current.key)
-                    overlapping.insert(next.key)
-                }
-            }
-        }
-        return overlapping
-    }
-
     @MainActor final class Coordinator: NSObject, UIScrollViewDelegate {
         weak var scroll: CanvasScrollView?
         var canvas: UIView?
+        var backdrop: ScreenshotBackdrop?
+        var fitWidth = false
+        var layout: TranslationOverlay?
+        private var lastRegions: [TextRegion] = []
+        private var lastResults: [String: RegionTranslation] = [:]
+        private var lastTranslated: Bool?
+        private var eraseViews: [UIView] = []
         var buttons: [String: OverlayButton] = [:]
         var onSelect: ((String) -> Void)?
         var selection: String?
@@ -124,6 +101,70 @@ struct ScreenshotCanvas: UIViewRepresentable {
         private var viewport: CGSize = .zero
         private var safeInsets: UIEdgeInsets = .zero
 
+        func updateLayout(page: ScreenshotPage, regions: [TextRegion], results: [String: RegionTranslation],
+                          translated: Bool) {
+            guard let canvas, let scroll, let backdrop,
+                  lastRegions != regions || lastResults != results || lastTranslated != translated else { return }
+            lastRegions = regions
+            lastResults = results
+            lastTranslated = translated
+            var tileIndex: Int?
+            var pixels: CGImage?
+            func source(_ rect: CGRect) -> (CGImage, CGRect)? {
+                guard let index = page.tiles.firstIndex(where: { $0.frame.contains(rect) }) else { return nil }
+                if index != tileIndex {
+                    tileIndex = index
+                    pixels = page.tileImage(index)?.cgImage
+                }
+                guard let pixels else { return nil }
+                return (pixels, rect.offsetBy(dx: 0, dy: -page.tiles[index].frame.minY))
+            }
+
+            // Normalize to the available iPhone width so short source labels never
+            // force the English glyphs below the reading size at initial zoom.
+            let screenWidth = scroll.bounds.width > 0 ? scroll.bounds.width : 390
+            layout = translated ? TranslationOverlay(size: page.size, regions: regions, results: results,
+                                                     minimumFont: 13 * page.size.width / screenWidth,
+                                                     appearance: { region in
+                if let appearance = region.appearance { return appearance }
+                guard let (image, rect) = source(region.frame),
+                      let colors = ScreenshotInk.sample(image, in: rect) else { return nil }
+                return TextAppearance(background: colors.background, foreground: colors.foreground)
+            }, isClear: { rect, color in
+                guard let (image, local) = source(rect) else { return false }
+                return ScreenshotInk.isClear(image, in: local, background: color)
+            }) : nil
+            let originalFrame = CGRect(origin: .zero, size: page.size)
+            backdrop.setSlices(layout?.slices ?? [.init(source: originalFrame, destination: originalFrame)])
+            eraseViews.forEach { $0.removeFromSuperview() }
+            eraseViews = (layout?.labels.values.map { label in
+                let view = UIView(frame: label.erase)
+                view.isUserInteractionEnabled = false
+                view.backgroundColor = label.appearance.background.uiColor
+                canvas.insertSubview(view, aboveSubview: backdrop)
+                return view
+            } ?? [])
+            let newSize = CGSize(width: page.size.width, height: layout?.height ?? page.size.height)
+            let wasFitWidth = fitWidth
+            fitWidth = page.stitched || newSize.height > page.size.height
+            if canvas.bounds.size != newSize {
+                let zoom = scroll.zoomScale
+                let offset = scroll.contentOffset
+                canvas.bounds.size = newSize
+                canvas.center = CGPoint(x: newSize.width * zoom / 2, y: newSize.height * zoom / 2)
+                scroll.contentSize = CGSize(width: newSize.width * zoom, height: newSize.height * zoom)
+                if wasFitWidth != fitWidth { viewport = .zero }
+                refreshInsets(preservingOffset: true)
+                scroll.contentOffset.y = min(max(offset.y, -scroll.contentInset.top),
+                                             max(-scroll.contentInset.top, scroll.contentSize.height - scroll.bounds.height + scroll.contentInset.bottom))
+            }
+        }
+
+        func refreshBackdrop() {
+            guard let scroll, let canvas else { return }
+            backdrop?.show(scroll.convert(scroll.bounds, to: canvas))
+        }
+
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
 
         func fitIfNeeded() {
@@ -133,7 +174,8 @@ struct ScreenshotCanvas: UIViewRepresentable {
             safeInsets = scroll.safeAreaInsets
             let availableWidth = max(1, scroll.bounds.width - safeInsets.left - safeInsets.right)
             let availableHeight = max(1, scroll.bounds.height - safeInsets.top - safeInsets.bottom)
-            let scale = min(availableWidth / canvas.bounds.width, availableHeight / canvas.bounds.height)
+            let widthScale = availableWidth / canvas.bounds.width
+            let scale = fitWidth ? widthScale : min(widthScale, availableHeight / canvas.bounds.height)
             scroll.minimumZoomScale = scale
             scroll.maximumZoomScale = max(scale * 8, 2)
             scroll.setZoomScale(scale, animated: false)
@@ -141,7 +183,12 @@ struct ScreenshotCanvas: UIViewRepresentable {
             scroll.contentOffset = CGPoint(x: -scroll.contentInset.left, y: -scroll.contentInset.top)
         }
 
-        func scrollViewDidZoom(_ scrollView: UIScrollView) { refreshInsets(preservingOffset: false) }
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            refreshInsets(preservingOffset: false)
+            refreshBackdrop()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) { refreshBackdrop() }
 
         func refreshInsets(preservingOffset: Bool, constrainTop: Bool = false) {
             guard let scroll else { return }
@@ -196,7 +243,6 @@ final class CanvasScrollView: UIScrollView {
 
 final class OverlayButton: UIButton {
     let overlay = OverlayTextLabel()
-    var appearance: TextAppearance?
 
     init() {
         super.init(frame: .zero)

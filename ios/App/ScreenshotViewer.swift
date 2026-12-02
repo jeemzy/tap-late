@@ -18,7 +18,7 @@ extension ProcessingState {
 struct ScreenshotViewer: View {
     let model: AppModel
     let sessionID: UUID
-    @State private var image: UIImage?
+    @State private var page: ScreenshotPage?
     @State private var loading = true
     @State private var translated = true
     @State private var selectedID: String?
@@ -39,8 +39,8 @@ struct ScreenshotViewer: View {
         GeometryReader { geometry in
             ZStack {
                 Color(uiColor: .systemBackground).ignoresSafeArea()
-                if let image, let session {
-                    ScreenshotCanvas(image: image, regions: session.regions, results: session.displayedResults,
+                if let page, let session {
+                    ScreenshotCanvas(page: page, regions: session.regions, results: session.displayedResults,
                                      translated: translated, selectedID: selectedID, coveredHeight: islandHeight,
                                      coveredTopHeight: showsStatus ? statusHeight : 0,
                                      onSelect: { selectedID = $0 })
@@ -125,7 +125,7 @@ struct ScreenshotViewer: View {
         .task(id: sessionID) {
             loading = true
             defer { loading = false }
-            if let url = model.repository?.imageURL(sessionID), let data = try? Data(contentsOf: url) { image = UIImage(data: data) }
+            if let url = model.repository?.imageURL(sessionID), let image = UIImage(contentsOfFile: url.path) { page = ScreenshotPage(image: image) }
         }
     }
 

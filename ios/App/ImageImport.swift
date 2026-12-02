@@ -15,8 +15,19 @@ enum ImageImportError: LocalizedError {
 }
 
 enum ImageImport {
+    static let maximumBytes = 40_000_000
+
+    static func validateComplete(_ data: Data) throws {
+        guard data.count <= maximumBytes else { throw ImageImportError.tooLarge }
+        guard let image = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(image) == 1,
+              CGImageSourceGetStatusAtIndex(image, 0) == .statusComplete else {
+            throw ImageImportError.invalid
+        }
+    }
+
     @concurrent static func normalize(_ data: Data) async throws -> CapturedImage {
-        guard data.count <= 40_000_000 else { throw ImageImportError.tooLarge }
+        guard data.count <= maximumBytes else { throw ImageImportError.tooLarge }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,

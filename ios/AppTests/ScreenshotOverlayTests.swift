@@ -31,7 +31,7 @@ import TapLateCore
         #expect(base.hasMixedInk)
     }
 
-    @Test func `long translated rows stay inside their boxes and keep the complete result`() throws {
+    @Test func `wrapped translated labels preserve attributed ink and the complete result`() throws {
         let translation = "I have read and agree to the Privacy and Service Agreement"
         let label = OverlayTextLabel()
         label.frame = CGRect(x: 0, y: 0, width: 100, height: 20)
@@ -44,10 +44,9 @@ import TapLateCore
         let colors = FormattedTranslation.colors(in: formatted, matching: translation)
         let result = RegionTranslation(source: "我已阅读并同意《隐私及服务协议》", translation: translation, colors: colors)
         let persisted = try JSONDecoder().decode(RegionTranslation.self, from: JSONEncoder().encode(result))
-        label.display(persisted, foreground: gray)
-        #expect(label.numberOfLines == 1)
-        #expect(label.clipsToBounds)
-        #expect(label.lineBreakMode == .byTruncatingTail)
+        label.display(OverlayTextLabel.text(persisted, font: .systemFont(ofSize: 14), foreground: gray))
+        #expect(label.numberOfLines == 0)
+        #expect(label.lineBreakMode == .byWordWrapping)
         #expect(label.attributedText?.string == translation)
         #expect(result.translation == translation)
         let text = try #require(label.attributedText)
@@ -57,13 +56,4 @@ import TapLateCore
         #expect(text.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? UIColor == blue.uiColor)
     }
 
-    @Test func `colliding source rectangles are excluded while tightly spaced rows stay eligible`() {
-        let frames = [
-            "first": CGRect(x: 10, y: 20, width: 100, height: 21),
-            "second": CGRect(x: 10, y: 40, width: 200, height: 21),
-            "third": CGRect(x: 10, y: 61, width: 200, height: 21),
-            "side": CGRect(x: 211, y: 40, width: 80, height: 21)
-        ]
-        #expect(ScreenshotCanvas.overlappingIDs(in: frames) == ["first", "second"])
-    }
 }

@@ -112,29 +112,39 @@ final class LiveFrameSampler {
             ScopeBorder.draw(in: ctx, size: canvas, edge: edge)
             ctx.restoreGState()
         }
+        let original = UIImage(cgImage: image)
+        let layout = TranslationOverlay(size: original.size, regions: regions, results: results,
+                                        minimumFont: (nearby ? 19 : 14) / scale,
+                                        appearance: { $0.appearance },
+                                        isClear: { ScreenshotInk.isClear(image, in: $0, background: $1) })
+        let viewportHeight = min(content.height / scale, layout.height)
+        let top = layout.focusOffset(viewportHeight: viewportHeight)
         ctx.saveGState()
-        ctx.translateBy(x: content.midX - CGFloat(image.width) * scale / 2,
-                        y: content.midY - CGFloat(image.height) * scale / 2)
-        ctx.scaleBy(x: scale, y: scale)
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        ctx.translateBy(x: 0, y: CGFloat(image.height))
-        ctx.scaleBy(x: 1, y: -1)
+        ctx.clip(to: content)
+        ctx.translateBy(x: content.midX - original.size.width * scale / 2,
+                        y: content.midY + viewportHeight * scale / 2)
+        ctx.scaleBy(x: scale, y: -scale)
+        ctx.translateBy(x: 0, y: -top)
         UIGraphicsPushContext(ctx)
         defer { UIGraphicsPopContext() }
-        let label = OverlayTextLabel()
-        for region in regions {
-            guard let result = results[region.id], let translated = result.translation, translated != region.rawText else { continue }
-            let rect = CGRect(x: region.rect.x, y: region.rect.y, width: region.rect.width, height: region.rect.height)
-            let foreground = region.appearance?.foreground ?? TextInk(red: 0, green: 0, blue: 0)
+        UIColor.systemBackground.setFill()
+        ctx.fill(CGRect(x: 0, y: top, width: original.size.width, height: viewportHeight))
+        let viewport = CGRect(x: 0, y: top, width: original.size.width, height: viewportHeight)
+        for slice in layout.slices where slice.destination.intersects(viewport) {
             ctx.saveGState()
-            ctx.clip(to: rect)
-            ctx.setFillColor(region.appearance?.background.uiColor.cgColor ?? UIColor.white.cgColor)
-            ctx.fill(rect)
-            ctx.translateBy(x: rect.minX, y: rect.minY)
-            label.bounds = CGRect(origin: .zero, size: rect.size)
-            label.display(result, foreground: foreground)
-            label.drawText(in: label.bounds)
+            ctx.clip(to: slice.destination)
+            original.draw(in: CGRect(origin: CGPoint(x: 0, y: slice.destination.minY - slice.source.minY),
+                                     size: original.size))
             ctx.restoreGState()
+        }
+        for label in layout.labels.values where label.erase.intersects(viewport) {
+            ctx.setFillColor(label.appearance.background.uiColor.cgColor)
+            ctx.fill(label.erase)
+        }
+        for label in layout.labels.values where label.frame.intersects(viewport) {
+            ctx.setFillColor(label.appearance.background.uiColor.cgColor)
+            ctx.fill(label.frame)
+            label.text.draw(with: label.frame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }
         ctx.restoreGState()
         return true

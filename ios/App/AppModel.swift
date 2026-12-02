@@ -8,6 +8,8 @@ import UIKit
     private(set) var repository: DeviceSessionRepository?
     private(set) var coordinator: SessionCoordinator?
     private(set) var rates: ECBRateStore?
+    private(set) var inbox: CaptureInbox?
+    @ObservationIgnored private var scanningInbox = false
     var openSessionID: UUID?
     var error: String?
     private(set) var isPreview = false
@@ -23,6 +25,12 @@ import UIKit
             #endif
             let repository = try DeviceSessionRepository(directory: directory)
             self.repository = repository
+            do {
+                let documents = isPreview ? repository.directory : URL.documentsDirectory
+                inbox = try CaptureInbox(documents: documents, storage: repository.directory)
+            } catch {
+                self.error = "Translate Inbox could not be created. Free some storage, then reopen tap-late."
+            }
             let rateFile = repository.directory.appendingPathComponent("ecb-daily.json")
             rates = ECBRateStore(file: rateFile)
             #if DEBUG
@@ -45,13 +53,46 @@ import UIKit
         }
     }
 
-    @discardableResult func importImage(_ data: Data, override: EngineConfiguration? = nil) async throws -> UUID {
+    @discardableResult func importImage(_ data: Data, override: EngineConfiguration? = nil, captureID: UUID? = nil) async throws -> UUID {
         guard let coordinator else { throw CocoaError(.fileWriteUnknown) }
         latestAdmission += 1
         let ticket = latestAdmission
-        let id = try await coordinator.importImage(data, override: override, normalize: { try await ImageImport.normalize($0) })
-        if ticket == latestAdmission { openSessionID = id }
+        let id = try await coordinator.importImage(data, override: override, captureID: captureID, normalize: { try await ImageImport.normalize($0) })
+        if ticket == latestAdmission, coordinator.sessions.contains(where: { $0.id == id }) { openSessionID = id }
         return id
+    }
+
+    func acceptFileURL(_ url: URL) {
+        guard url.isFileURL else { return }
+        guard let inbox else { error = "Translate Inbox is unavailable. Reopen tap-late and share the image again."; return }
+        do {
+            try inbox.receive(url)
+            Task { await scanInbox() }
+        } catch {
+            self.error = "Could not open the shared image. Download it on the iPhone, then share one PNG, JPEG or HEIC again. " + error.localizedDescription
+        }
+    }
+
+    func scanInbox() async {
+        guard !scanningInbox, let inbox, let repository, coordinator != nil else { return }
+        scanningInbox = true
+        defer { scanningInbox = false }
+        do {
+            for entry in try inbox.ready() {
+                do {
+                    if try !repository.hasReceivedCapture(entry.id) {
+                        try await importImage(inbox.bytes(entry), captureID: entry.id)
+                    }
+                    try inbox.stored(entry)
+                } catch {
+                    inbox.report(entry)
+                    self.error = "Could not import \(entry.url.lastPathComponent). " + error.localizedDescription
+                        + " The inbox copy is still available. Replace it with a complete image or tap Retry."
+                }
+            }
+        } catch {
+            self.error = "Translate Inbox could not be read. Check the guest’s Documents folder and reopen tap-late."
+        }
     }
 
     var defaultPreference: ApplePreference {

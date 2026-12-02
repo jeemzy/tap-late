@@ -14,6 +14,12 @@ import TapLateCore
     }
 }
 
+@Model final class ReceivedCapture {
+    @Attribute(.unique) var id: UUID
+
+    init(id: UUID) { self.id = id }
+}
+
 @MainActor final class DeviceSessionRepository: SessionRepository {
     private let container: ModelContainer
     private let context: ModelContext
@@ -27,7 +33,7 @@ import TapLateCore
         values.isExcludedFromBackup = true
         try excluded.setResourceValues(values)
         self.directory = base
-        let schema = Schema([SavedSession.self])
+        let schema = Schema([SavedSession.self, ReceivedCapture.self])
         let configuration = ModelConfiguration(schema: schema, url: base.appendingPathComponent("Sessions.store"), cloudKitDatabase: .none)
         container = try ModelContainer(for: schema, configurations: [configuration])
         context = ModelContext(container)
@@ -40,11 +46,24 @@ import TapLateCore
     }
 
     func insert(_ session: ScreenshotSession, image: Data) throws {
+        try insert(session, image: image, delivery: false)
+    }
+
+    func insertDelivery(_ session: ScreenshotSession, image: Data) throws {
+        try insert(session, image: image, delivery: true)
+    }
+
+    func hasReceivedCapture(_ id: UUID) throws -> Bool {
+        try context.fetchCount(FetchDescriptor<ReceivedCapture>(predicate: #Predicate { $0.id == id })) > 0
+    }
+
+    private func insert(_ session: ScreenshotSession, image: Data, delivery: Bool) throws {
         let payload = try JSONEncoder().encode(session)
         let url = imageURL(session.id)
         try image.write(to: url, options: [.atomic, .completeFileProtection])
         do {
             context.insert(SavedSession(session: session, payload: payload))
+            if delivery { context.insert(ReceivedCapture(id: session.id)) }
             try context.save()
         } catch {
             context.rollback()

@@ -8,23 +8,7 @@ struct ScreenshotInk {
     let hasMixedInk: Bool
 
     static func sample(_ image: CGImage, in rect: CGRect, background knownBackground: TextInk? = nil) -> Self? {
-        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        let cropRect = rect.integral.intersection(bounds)
-        guard !cropRect.isEmpty, let crop = image.cropping(to: cropRect) else { return nil }
-        let width = min(crop.width, 192)
-        let height = min(crop.height, 40)
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let drawn = pixels.withUnsafeMutableBytes { bytes in
-            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height,
-                                          bitsPerComponent: 8, bytesPerRow: width * 4,
-                                          space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
-                                              CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
-            context.interpolationQuality = .none
-            context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return nil }
+        guard let (pixels, width, height) = Self.pixels(image, in: rect, maxWidth: 192, maxHeight: 40) else { return nil }
 
         var palette: [Int: Bucket] = [:]
         for offset in stride(from: 0, to: pixels.count, by: 4) where pixels[offset + 3] >= 245 {
@@ -47,6 +31,38 @@ struct ScreenshotInk {
         }
         return Self(background: background, foreground: foreground,
                     hasMixedInk: mixedPixels >= max(5, width * height / 180))
+    }
+
+    static func isClear(_ image: CGImage, in rect: CGRect, background: TextInk) -> Bool {
+        guard let (pixels, _, _) = Self.pixels(image, in: rect, maxWidth: 72, maxHeight: 32) else { return false }
+        let distinct = stride(from: 0, to: pixels.count, by: 4).count { offset in
+            let ink = TextInk(red: pixels[offset], green: pixels[offset + 1], blue: pixels[offset + 2])
+            return ink.distanceSquared(to: background) > 24 * 24
+        }
+        return distinct <= pixels.count / 400
+    }
+
+    private static func pixels(_ image: CGImage, in rect: CGRect, maxWidth: Int,
+                               maxHeight: Int) -> ([UInt8], Int, Int)? {
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let cropRect = rect.integral.intersection(bounds)
+        guard !cropRect.isEmpty, let crop = image.cropping(to: cropRect) else { return nil }
+        let width = min(crop.width, maxWidth)
+        let height = min(crop.height, maxHeight)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
+                                              CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+            context.interpolationQuality = .none
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+
+        return (pixels, width, height)
     }
 
     private struct Bucket {

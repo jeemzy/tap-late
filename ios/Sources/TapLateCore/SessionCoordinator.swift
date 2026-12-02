@@ -62,9 +62,21 @@ public struct ScreenshotSession: Identifiable, Codable, Sendable {
 @MainActor public protocol SessionRepository {
     func load() throws -> [ScreenshotSession]
     func insert(_ session: ScreenshotSession, image: Data) throws
+    func insertDelivery(_ session: ScreenshotSession, image: Data) throws
+    func hasReceivedCapture(_ id: UUID) throws -> Bool
     func update(_ session: ScreenshotSession) throws
     func remove(_ ids: Set<UUID>, retaining survivor: ScreenshotSession?) throws
     func cleanOrphanImages(keeping ids: Set<UUID>) throws
+}
+
+extension SessionRepository {
+    public func insertDelivery(_ session: ScreenshotSession, image: Data) throws {
+        try insert(session, image: image)
+    }
+
+    public func hasReceivedCapture(_ id: UUID) throws -> Bool {
+        try load().contains { $0.id == id }
+    }
 }
 
 public struct HistoryGroup: Identifiable {
@@ -112,17 +124,20 @@ public struct HistoryGroup: Identifiable {
         try recoverInterruptedWork()
     }
 
-    @discardableResult public func capture(_ image: CapturedImage, override: EngineConfiguration? = nil, receivedAt: Date? = nil) throws -> UUID {
+    @discardableResult public func capture(_ image: CapturedImage, override: EngineConfiguration? = nil, receivedAt: Date? = nil,
+                                           captureID: UUID? = nil) throws -> UUID {
+        if let captureID, try repository.hasReceivedCapture(captureID) { return captureID }
         guard !image.data.isEmpty, image.width > 0, image.height > 0 else {
             throw CocoaError(.fileReadCorruptFile)
         }
         let order = (sessions.map { $0.attempt.order }.max() ?? 0) + 1
         let attempt = TranslationAttempt(configuration: override ?? defaultConfiguration, order: order)
         let date = receivedAt ?? clock()
-        var session = ScreenshotSession(id: UUID(), createdAt: date, width: image.width, height: image.height, attempt: attempt)
+        var session = ScreenshotSession(id: captureID ?? UUID(), createdAt: date, width: image.width, height: image.height, attempt: attempt)
         let latest = groups.first
         session.groupID = latest.flatMap { date.timeIntervalSince($0.newest) < 600 ? $0.id : nil } ?? session.id
-        try repository.insert(session, image: image.data)
+        if captureID == nil { try repository.insert(session, image: image.data) }
+        else { try repository.insertDelivery(session, image: image.data) }
         sessions.append(session)
         startWorker()
         return session.id
@@ -189,7 +204,7 @@ public struct HistoryGroup: Identifiable {
     }
 
     @discardableResult public func importImage(
-        _ data: Data, override: EngineConfiguration? = nil,
+        _ data: Data, override: EngineConfiguration? = nil, captureID: UUID? = nil,
         normalize: @escaping @MainActor @Sendable (Data) async throws -> CapturedImage
     ) async throws -> UUID {
         let predecessor = admissionTail
@@ -200,8 +215,9 @@ public struct HistoryGroup: Identifiable {
             // A rejected earlier image must not prevent the next one from being admitted.
             if let predecessor { _ = try? await predecessor.value }
             guard let self else { throw CancellationError() }
+            if let captureID, try self.repository.hasReceivedCapture(captureID) { return captureID }
             let image = try await normalize(data)
-            return try self.capture(image, override: configuration, receivedAt: receivedAt)
+            return try self.capture(image, override: configuration, receivedAt: receivedAt, captureID: captureID)
         }
         admissionTail = task
         admissionID = token
