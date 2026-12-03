@@ -25,7 +25,8 @@ import TapLateCore
             ($0.0, RegionTranslation(source: $0.0, translation: $0.1))
         })
         translations["other"] = .init(source: unrelated.rawText, translation: "Other")
-        let icon = CGRect(x: 60, y: 93, width: 8, height: 10)
+        let icon = horizontal ? CGRect(x: 60, y: 93, width: 8, height: 10)
+            : CGRect(x: 131, y: 122, width: 8, height: 10)
         let layout = TranslationOverlay(size: CGSize(width: 350, height: 300), regions: regions,
                                         results: translations, minimumFont: 14, appearance: { _ in style },
                                         probes: .init(mark: { area, _ in area.contains(icon) ? icon : nil }),

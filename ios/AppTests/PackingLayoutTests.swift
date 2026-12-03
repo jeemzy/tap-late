@@ -63,6 +63,20 @@ import TapLateCore
         #expect(layout.slices.contains { $0.destination.height > $0.source.height })
     }
 
+    @Test func neighboringControlsDoNotBothPaintIntoTheSameGap() throws {
+        let left = region("left", "运输方式", CGRect(x: 18, y: 30, width: 47, height: 15))
+        let right = region("right", "包装方式", CGRect(x: 191, y: 30, width: 45, height: 15))
+        let layout = TranslationOverlay(size: CGSize(width: 260, height: 145), regions: [left, right],
+                                        results: ["left": .init(source: left.rawText, translation: "Preferred shipping method"),
+                                                  "right": .init(source: right.rawText, translation: "Packing instructions")],
+                                        minimumFont: 13, appearance: { $0.appearance }, isClear: { _, _ in true })
+        let first = try #require(layout.labels["left"])
+        let second = try #require(layout.labels["right"])
+        #expect(!first.detailsOnly && !second.detailsOnly)
+        #expect(first.frame.maxX < second.frame.minX)
+        #expect(layout.height == 145)
+    }
+
     @Test func protectsUnknownArtworkAndKeepsTheOriginalHitArea() {
         let item = region("a", "提交打包", CGRect(x: 240, y: 62, width: 45, height: 13))
         let layout = TranslationOverlay(size: CGSize(width: 300, height: 130), regions: [item],

@@ -92,10 +92,10 @@ extension TextRegion {
                 let ids = Set(input.members.map(\.id))
                 let other = regions.filter { !ids.contains($0.id) }
                 let rowPeers = row.filter { !ids.contains($0.id) }
-                let left = rowPeers.filter { $0.frame.midX < box.midX }.map(\.frame.maxX).max() ?? min(box.minX, margin)
-                let right = rowPeers.filter { $0.frame.midX > box.midX }.map(\.frame.minX).min() ?? max(box.maxX, size.width - margin)
-                let leftLimit = min(box.minX, left + 2)
-                let rightLimit = max(box.maxX, right - 2)
+                let left = rowPeers.filter { $0.frame.midX < box.midX }.map(\.frame.maxX).max()
+                let right = rowPeers.filter { $0.frame.midX > box.midX }.map(\.frame.minX).min()
+                let leftLimit = left.map { min(box.minX, ($0 + box.minX) / 2 + 1) } ?? min(box.minX, margin)
+                let rightLimit = right.map { max(box.maxX, ($0 + box.maxX) / 2 - 1) } ?? max(box.maxX, size.width - margin)
                 let nextTop = other.filter { $0.frame.minY >= box.maxY - 0.5 && $0.frame.maxX > leftLimit && $0.frame.minX < rightLimit }
                     .map(\.frame.minY).min() ?? size.height
                 let outline = input.members.count == 1 ? probes.outline(box, input.style) : nil

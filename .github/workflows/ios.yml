@@ -82,7 +82,7 @@ jobs:
       cancel-in-progress: true
     needs: core-tests
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:

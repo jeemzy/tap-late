@@ -62,21 +62,13 @@ import TapLateCore
             UIColor.white.setFill()
             context.fill(CGRect(origin: .zero, size: size))
             for region in regions {
-                (region.rawText as NSString).draw(at: region.frame.origin, withAttributes: [.font: UIFont.systemFont(ofSize: 13)])
+                (region.rawText as NSString).draw(at: region.frame.origin, withAttributes: [.font: UIFont.systemFont(ofSize: 11)])
             }
         }.cgImage)
         let results = Dictionary(uniqueKeysWithValues: zip(regions, english).map { region, label in
             (region.id, RegionTranslation(source: region.rawText, translation: label))
         })
-        let rendered = try #require(LiveVideo.sample(image: image, regions: regions, results: results, nearby: true))
-        let frame = try #require(rendered.withUnsafeSampleBuffer { buffer -> CGImage? in
-            guard let pixels = buffer.imageBuffer else { return nil }
-            let image = CIImage(cvPixelBuffer: pixels)
-            return CIContext().createCGImage(image, from: image.extent)
-        })
-        let text = try await VisionRecognition.regions(in: frame)
-            .map(\.rawText).joined(separator: " ").lowercased()
-        for label in english { #expect(text.contains(label.lowercased())) }
+        try await checkRenderedSelector(image: image, regions: regions, results: results)
     }
 
     @Test func selectorKeepsTheThreeSourceIconsWithTheirEnglishLabels() async throws {
@@ -104,12 +96,23 @@ import TapLateCore
         let results = Dictionary(uniqueKeysWithValues: TranslationUnit.grouped(regions, width: 420, height: 236).map { unit in
             (unit.id, RegionTranslation(source: unit.source, translation: unit.fixedTranslation))
         })
-        let layout = TranslationOverlay(size: size, regions: regions, results: results, minimumFont: 24,
+        try await checkRenderedSelector(image: image, regions: regions, results: results, pairedIcons: 3)
+    }
+
+    private func checkRenderedSelector(image: CGImage, regions: [TextRegion], results: [String: RegionTranslation],
+                                       pairedIcons: Int = 0) async throws {
+        let size = CGSize(width: image.width, height: image.height)
+        let inset = (480.0 * ScopeBorder.inset).rounded()
+        let content = CGRect(x: 0, y: 0, width: 480, height: 300).insetBy(dx: inset, dy: inset)
+        let scale = min(content.width / size.width, content.height / size.height)
+        let layout = TranslationOverlay(size: size, regions: regions, results: results, minimumFont: max(14, content.width * 0.063) / scale,
                                         pictureInPicture: true, appearance: { $0.appearance },
-                                        probes: .init(mark: { ScreenshotInk.mark(image, in: $0, background: $1) },
-                                                      stretchable: { ScreenshotInk.stretchable(image, in: $0) }),
+                                        probes: .init(outline: { rect, colors in
+            ScreenshotInk.outline(image, around: rect, background: colors.background, foreground: colors.foreground)
+        }, mark: { ScreenshotInk.mark(image, in: $0, background: $1) },
+           stretchable: { ScreenshotInk.stretchable(image, in: $0) }),
                                         isClear: { ScreenshotInk.isClear(image, in: $0, background: $1) })
-        #expect(layout.artwork.count == 3)
+        #expect(layout.artwork.count == pairedIcons)
         for artwork in layout.artwork {
             let item = try #require(layout.labels[artwork.regionID])
             #expect(item.frame.contains(artwork.destination))
@@ -121,9 +124,23 @@ import TapLateCore
             let image = CIImage(cvPixelBuffer: pixels)
             return CIContext().createCGImage(image, from: image.extent)
         })
-        let recognized = try await VisionRecognition.regions(in: frame)
-            .map(\.rawText).joined(separator: " ").lowercased()
-        for term in ["official updates", "getting started", "restricted items"] { #expect(recognized.contains(term)) }
+        let viewportHeight = min(content.height / scale, layout.height)
+        let top = layout.focusOffset(viewportHeight: viewportHeight)
+        let left = content.midX - size.width * scale / 2
+        let first = content.midY - viewportHeight * scale / 2
+        for region in regions {
+            let label = try #require(layout.labels[region.id])
+            let expected = try #require(results[region.id]?.translation)
+            let rect = CGRect(x: left + label.textFrame.minX * scale, y: first + (label.textFrame.minY - top) * scale,
+                              width: label.textFrame.width * scale, height: label.textFrame.height * scale)
+            #expect(content.contains(rect))
+            // Vision returns horizontal rows across the whole frame. Read one
+            // control at a time to verify words that wrap in adjacent controls.
+            let tile = try #require(frame.cropping(to: rect.integral.insetBy(dx: -1, dy: -1)))
+            let text = try await VisionRecognition.regions(in: tile)
+                .map(\.rawText).joined(separator: " ").lowercased()
+            #expect(text.contains(expected.lowercased()))
+        }
     }
 
     @Test func nearbyWindowHasAnOuterGreenRimAndInnerBlackRimWithClearContent() throws {
