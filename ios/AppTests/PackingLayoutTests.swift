@@ -41,6 +41,35 @@ import TapLateCore
         #expect(layout.height == 220)
     }
 
+    @Test func translatedActionKeepsTheWideFilledSubmitPill() throws {
+        let source = CGRect(x: 280, y: 76, width: 75, height: 16)
+        let pill = CGRect(x: 264, y: 63, width: 132, height: 43)
+        let action = TextRegion(id: "submit", rawText: "提交打包", confidence: 1,
+                                rect: .init(x: source.minX, y: source.minY, width: source.width, height: source.height),
+                                appearance: .init(background: red, foreground: white))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = try #require(UIGraphicsImageRenderer(size: CGSize(width: 420, height: 160), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 420, height: 160))
+            red.uiColor.setFill()
+            UIBezierPath(roundedRect: pill, cornerRadius: 21).fill()
+        }.cgImage)
+        let outline = try #require(ScreenshotInk.outline(image, around: source, background: red, foreground: white))
+        #expect(outline.surrounding != nil)
+        let layout = TranslationOverlay(size: CGSize(width: 420, height: 160), regions: [action],
+                                        results: ["submit": .init(source: action.rawText, translation: "Submit packing request")],
+                                        minimumFont: 13, appearance: { $0.appearance },
+                                        probes: .init(outline: { _, _ in outline }),
+                                        isClear: { ScreenshotInk.isClear(image, in: $0, background: $1) })
+        let rendered = try #require(layout.labels["submit"])
+        #expect(rendered.text.string == "Submit packing request")
+        #expect(!rendered.detailsOnly)
+        #expect(rendered.appearance.background == red)
+        #expect(abs(rendered.frame.midY - pill.midY) <= 2)
+        #expect(rendered.radius >= 18)
+    }
+
     @Test func longParagraphGrowsInsideItsCardAsOneBlock() throws {
         let first = region("a", "若您未填写具体打包要求，仓库将视情况自动去除",
                            CGRect(x: 35, y: 65, width: 242, height: 15))

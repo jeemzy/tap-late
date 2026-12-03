@@ -63,10 +63,18 @@ struct ScreenshotInk {
     /// A compact pill has matching top and bottom colored strokes on either side of the ink.
     static func outline(_ image: CGImage, around source: CGRect, background: TextInk,
                         foreground: TextInk) -> TranslationOverlay.Outline? {
+        let saturation = Int(max(background.red, background.green, background.blue))
+            - Int(min(background.red, background.green, background.blue))
+        if saturation >= 13 {
+            let filledArea = source.insetBy(dx: -source.height * 3.2, dy: -source.height * 1.15)
+            if let raster = raster(image, in: filledArea, limit: 240),
+               let filled = filledControl(raster, around: raster.local(source), fill: background) {
+                return filled
+            }
+        }
         let area = source.insetBy(dx: -source.height * 0.86, dy: -source.height * 0.72).integral
         guard let raster = raster(image, in: area, limit: 160) else { return nil }
         let local = raster.local(source)
-        if let filled = filledControl(raster, around: local, fill: background) { return filled }
         let x0 = max(0, Int(local.minX + local.width * 0.10))
         let x1 = min(raster.width, Int(local.maxX - local.width * 0.10))
         guard x1 - x0 >= 4 else { return nil }

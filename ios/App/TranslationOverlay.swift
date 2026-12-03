@@ -100,7 +100,8 @@ extension TextRegion {
                     .map(\.frame.minY).min() ?? size.height
                 let outline = input.members.count == 1 ? probes.outline(box, input.style) : nil
                 let centered = input.result.kind == .processingTime || outline != nil ||
-                    (input.result.kind != .paragraph && rowPeers.isEmpty && abs(box.midX - size.width / 2) <= input.minimumFont)
+                    (input.result.kind != .paragraph && rowPeers.isEmpty && box.width <= size.width * 0.5 &&
+                     abs(box.midX - size.width / 2) <= input.minimumFont)
                 let align: NSTextAlignment = centered ? .center
                     : (box.minX > size.width * 0.53 && !rowPeers.isEmpty ? .right : .left)
 
@@ -164,10 +165,19 @@ extension TextRegion {
                 let x = min(max(origin, left), right - width)
                 let height = max(source.height, text.wrappedHeight(at: width))
                 let rise = height - source.height
-                guard prose || rise <= font * 1.7, source.minY + height <= min(bounds.maxY, max(source.maxY, nextTop - 1)) + 0.001 else { continue }
-                let candidate = CGRect(x: x, y: source.minY, width: width, height: height)
-                if fits(candidate, around: source, peers: other, color: input.style.background, clear: clear) {
-                    return (candidate, text)
+                guard prose || rise <= font * 1.7 else { continue }
+                let bottom = min(bounds.maxY, max(source.maxY, nextTop - 1))
+                let previous = other.filter { $0.frame.maxY <= source.minY && $0.frame.maxX > x && $0.frame.minX < x + width }
+                    .map(\.frame.maxY).max().map { $0 + 1 } ?? bounds.minY
+                // A two-line control remains aligned to its original center when
+                // a neighboring icon limits width and the row below limits height.
+                let centered = max(previous, min(source.midY - height / 2, bottom - height))
+                let origins = prose || abs(centered - source.minY) < 0.1 ? [source.minY] : [source.minY, centered]
+                for y in origins where y >= bounds.minY && y + height <= bottom + 0.001 {
+                    let candidate = CGRect(x: x, y: y, width: width, height: height)
+                    if fits(candidate, around: source, peers: other, color: input.style.background, clear: clear) {
+                        return (candidate, text)
+                    }
                 }
             }
         }
@@ -197,7 +207,7 @@ extension TextRegion {
                            color: outline.surrounding ?? input.style.background, clear: clear) else { continue }
                 masks.append(.init(frame: original.offsetBy(dx: 0, dy: offset(at: source.minY)),
                                    color: outline.surrounding ?? input.style.background))
-                addLabel(input, frame: frame, text: text, padding: pad, radius: height * 0.34, stroke: outline.stroke)
+                addLabel(input, frame: frame, text: text, padding: pad, radius: height * 0.5, stroke: outline.stroke)
                 return true
             }
         }
