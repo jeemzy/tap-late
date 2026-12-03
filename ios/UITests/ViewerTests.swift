@@ -93,6 +93,24 @@ import UIKit
         XCTAssertEqual(app.buttons["toggle-original"].label, "Show translations")
     }
 
+    func testRegisteredURLTranslatesAndReplacesTheOpenViewer() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--warm-link"]
+        app.launch()
+        let region = app.buttons["region-r001"]
+        XCTAssertTrue(region.waitForExistence(timeout: 20))
+        app.buttons["More"].tap()
+        app.buttons["Prepare delayed link capture"].tap()
+        let link = try XCTUnwrap(URL(string: "taplate://import?capture=20261203-074600-012-9"))
+        app.open(link)
+        let finished = expectation(for: NSPredicate(format: "label == %@", "红色, Red"), evaluatedWith: region)
+        wait(for: [finished], timeout: 20)
+        XCTAssertGreaterThan(try redPixelFraction(app.screenshot()), 0.08)
+        app.open(link)
+        goBack(app)
+        XCTAssertEqual(app.buttons.matching(identifier: "history-session").count, 2)
+    }
+
     func testActiveInboxAutomaticallyOpensNewestOfTwoCaptures() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--warm-inbox"]

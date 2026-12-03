@@ -3,7 +3,7 @@ import ImageIO
 import UIKit
 import TapLateCore
 
-enum ImageImportError: LocalizedError {
+enum ImageImportError: LocalizedError, Equatable {
     case invalid, tooLarge
 
     var errorDescription: String? {

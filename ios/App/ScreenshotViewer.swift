@@ -108,6 +108,14 @@ struct ScreenshotViewer: View {
                             catch { model.error = error.localizedDescription }
                         }
                     }
+                    if model.isPreview && ProcessInfo.processInfo.arguments.contains("--warm-link"), let inbox = model.inbox {
+                        Button("Prepare delayed link capture") {
+                            Task {
+                                do { try await PreviewEngine.prepareLinkCapture(inbox) }
+                                catch { model.error = error.localizedDescription }
+                            }
+                        }
+                    }
                     #endif
                     Menu("Translate again", systemImage: "arrow.clockwise") {
                         ForEach(ApplePreference.allCases, id: \.self) { preference in

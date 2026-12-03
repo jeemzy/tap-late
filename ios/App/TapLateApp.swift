@@ -4,10 +4,13 @@ import TapLateCore
 
 @main struct TapLateApp: App {
     @State private var model = AppModel.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             HomeView(model: model)
+                .task(id: scenePhase) { await model.watchInbox(active: scenePhase == .active) }
+                .onOpenURL { model.acceptURL($0) }
                 .preferredColorScheme(model.isPreview && ProcessInfo.processInfo.arguments.contains("--dark") ? .dark : nil)
         }
     }
@@ -20,7 +23,6 @@ struct HomeView: View {
     @State private var stitchRequest: StitchRequest?
     @State private var importing = false
     @State private var settingsPresented = false
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -91,18 +93,6 @@ struct HomeView: View {
             }
         }
         .task { model.seedPreviewIfNeeded() }
-        .task(id: scenePhase) {
-            model.coordinator?.setActive(scenePhase == .active)
-            guard scenePhase == .active else { return }
-            // LiveContainer can consume a launch-only URL while the guest is
-            // already active, so a scene callback alone would miss captures.
-            while !Task.isCancelled {
-                await model.scanInbox()
-                do { try await Task.sleep(for: .milliseconds(650)) }
-                catch { break }
-            }
-        }
-        .onOpenURL { model.acceptFileURL($0) }
         .onChange(of: model.openSessionID) { _, id in
             if id != nil {
                 settingsPresented = false

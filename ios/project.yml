@@ -36,6 +36,9 @@ targets:
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIFileSharingEnabled: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.jeemzy.taplate.capture
+            CFBundleURLSchemes: [taplate]
         LSSupportsOpeningDocumentsInPlace: true
         CFBundleDocumentTypes:
           - CFBundleTypeName: Screenshot image

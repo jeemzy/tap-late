@@ -73,7 +73,7 @@ import TapLateCore
         if !recognizedIDs.contains(session.id) { recognizedIDs.append(session.id) }
         let args = ProcessInfo.processInfo.arguments
         let index = recognizedIDs.firstIndex(of: session.id)
-        let second = (args.contains("--warm-capture") && index == 1) || (args.contains("--warm-inbox") && index == 2)
+        let second = ((args.contains("--warm-capture") || args.contains("--warm-link")) && index == 1) || (args.contains("--warm-inbox") && index == 2)
         return Self.regions.map { region in
             let r = region.rect, scale = Self.pixelScale
             let source = second && region.id == "r001" ? "红色" : region.rawText
@@ -118,6 +118,13 @@ import TapLateCore
         var intent = TranslateScreenshotIntent()
         intent.image = IntentFile(data: image(second: true).data, filename: "second.png", type: .png)
         _ = try await intent.perform()
+    }
+
+    static let linkFixture = "20261203-074600-012-9"
+
+    static func prepareLinkCapture(_ inbox: CaptureInbox) async throws {
+        try await Task.sleep(for: .seconds(2))
+        try image(second: true).data.write(to: inbox.documents.appendingPathComponent("capture-\(linkFixture).png"), options: .atomic)
     }
 
     static func enqueueInboxCaptures(_ inbox: CaptureInbox) throws {

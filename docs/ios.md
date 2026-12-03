@@ -41,11 +41,15 @@ For a simpler Back Tap-only Shortcut, use **Take Screenshot → Translate Screen
 
 Launch the tap-late guest once to create `Documents/Translate Inbox`. In LiveContainer, hold **tap-late**, choose the intended container if asked, then choose **Add to Home Screen → Copy Launch URL**. Keep the inbox and launch URL pointed at that same container. [LiveContainer launch URL guide](https://livecontainer.github.io/docs/guides/add-to-home-screen#method-2-launch-url-shortcut)
 
-1. In Shortcuts, add **Take Screenshot**.
-2. Add **Current Date**, then **Format Date** with Custom format `yyyyMMdd-HHmmss-SSS`. Add **Random Number** from 1 to 999999999.
-3. Add **Set Name**. Set its input to the screenshot magic variable from step 1. Set the name to `capture-[Formatted Date]-[Random Number].png`, inserting the two magic variables.
-4. Add **Save File** with the renamed screenshot as input. Turn off **Ask Where to Save** and choose the guest’s **Documents → Translate Inbox**. For a private guest this is typically **On My iPhone → LiveContainer → Data → Application → [guest folder] → Documents → Translate Inbox**. The tap-late setup screen shows the guest folder name. Leave **Overwrite If File Exists** off.
-5. Add **Open URLs** and paste the launch URL. Run the Shortcut once and confirm it opens the screenshot. In **Settings → Accessibility → Touch → Back Tap**, assign it to Double Tap or Triple Tap.
+1. In tap-late, open **Back Tap in LiveContainer**, paste the copied launch URL, and tap **Copy Shortcut URL prefix**.
+2. In Shortcuts, add **Take Screenshot**. Add **Current Date**, then **Format Date** with Custom format `yyyyMMdd-HHmmss-SSS`. Add **Random Number** from 1 to 999999999.
+3. Add **Text** containing `[Formatted Date]-[Random Number]`, inserting both magic variables. Use this same Text output as the capture token in the next steps.
+4. Add **Set Name** with the screenshot as input. Use `capture-[token].png`, inserting the token and including the extension once.
+5. Add **Save File** with the renamed screenshot as input. Turn off **Ask Where to Save** and choose the guest’s **Documents → Translate Inbox**. For a private guest this is typically **On My iPhone → LiveContainer → Data → Application → [guest folder] → Documents → Translate Inbox**. Leave **Overwrite If File Exists** off.
+6. Add **Text** containing `taplate://import?capture=[token]`, with the same token. Pass it to **Base64 Encode** with line breaks set to **None**, then pass the encoded output to **URL Encode**.
+7. Add **Text**, paste the Shortcut URL prefix from step 1, and append the **URL Encode** result directly after it. Pass this final text to **Open URLs**. Test it once with tap-late closed and again while its viewer is open. In **Settings → Accessibility → Touch → Back Tap**, assign the Shortcut to Double Tap or Triple Tap.
+
+An existing Shortcut with a bare LiveContainer launch URL still uses inbox polling. The capture argument lets tap-late request that specific file and report if it never appears.
 
 tap-late reads completed images from the inbox on launch, on return, and while it stays open. Each unique filename creates its own Session. The app removes the inbox copy once its Session is saved. To send an existing image, select one in **Photos** or **Files**, tap **Share → LiveContainer → tap-late**, and choose the intended guest if offered. If a cloud item fails to open, download it to the iPhone and share it again.
 

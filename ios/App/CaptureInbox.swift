@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
         let id: UUID
         let modified: Date
         let size: Int
+        var sortKey: (Date, String) { (modified, url.lastPathComponent) }
     }
 
     private struct Observation {
@@ -47,7 +48,7 @@ import UniformTypeIdentifiers
         }
         let queued = stable + pending
         return queued.filter { reported[$0.url] != $0 }
-            .sorted { ($0.modified, $0.url.lastPathComponent) < ($1.modified, $1.url.lastPathComponent) }
+            .sorted { $0.sortKey < $1.sortKey }
     }
 
     func receive(_ source: URL) throws {
@@ -96,6 +97,11 @@ import UniformTypeIdentifiers
 
     func report(_ entry: Entry) { reported[entry.url] = entry }
     func retry() { reported.removeAll() }
+    func retry(filename: String) {
+        reported = reported.filter { $0.key.lastPathComponent != filename || $0.key.deletingLastPathComponent().path != documents.path }
+    }
+    func isShortcutFile(_ entry: Entry) -> Bool { entry.url.deletingLastPathComponent().path == documents.path }
+    func id(forFilename filename: String) -> UUID { Self.captureID(filename) }
 
     private func entries(in directory: URL, namedByID: Bool) throws -> [Entry] {
         try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)
