@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import OSLog
 import Translation
 import UIKit
 import Vision
@@ -28,6 +29,7 @@ enum ApplePreference: String, CaseIterable {
 }
 
 @MainActor final class AppleTranslationEngine: ScreenshotEngine {
+    private static let log = Logger(subsystem: "com.jeemzy.taplate", category: "capture-handoff")
     private let repository: DeviceSessionRepository
     private let readiness: @MainActor (ApplePreference) async -> LanguageAvailability.Status
 
@@ -52,6 +54,7 @@ enum ApplePreference: String, CaseIterable {
     func translateUnits(_ units: [TranslationUnit], configuration: EngineConfiguration,
                         emit: @MainActor (String, RegionTranslation) throws -> Void) async throws {
         guard let preference = ApplePreference(engine: configuration.engine) else { throw TranslationFailure.unavailable }
+        if !units.isEmpty { Self.log.debug("Translating \(units.count) screenshot text units") }
         try await Self.translateUnits(units, preference: preference, readiness: readiness, emit: emit)
     }
 

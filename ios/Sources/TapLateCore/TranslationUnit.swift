@@ -123,7 +123,7 @@ public struct TranslationUnit: Equatable, Sendable {
         let text = region.rawText
         let han = text.unicodeScalars.count { (0x3400...0x9fff).contains($0.value) }
         return han >= (continuation ? 7 : 9) && region.rect.width >= region.rect.height * (continuation ? 5 : 8) &&
-            !protected(text) && interfaceTerms[text] == nil
+            !protected(text) && interfaceTerms[text] == nil && !PriceAmount.candidates(in: text).contains { $0.detected != nil }
     }
 
     private static func protected(_ text: String) -> Bool {

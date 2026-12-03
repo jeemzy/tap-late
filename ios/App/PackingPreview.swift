@@ -27,7 +27,7 @@ import TapLateCore
                .init(background: white, foreground: pale)),
         region("warning-title", "温馨提示", 30, 452, 69),
         region("warning", "若您未填写具体打包要求，仓库将视情况自动去除", 45, 490, 319, .init(background: white, foreground: red)),
-        region("warning-2", "鞋盒、衣物外盒、广告纸、赠品、可拆卸电池等杂物", 45, 511, 326, .init(background: white, foreground: red)),
+        region("warning-2", "鞋盒、衣物外盒、广告纸、赠品、可拆卸电池等杂物", 45, 511, 319, .init(background: white, foreground: red)),
         region("warning-3", "以节省空间。如需保留请务必在打包要求中明确备注。", 45, 532, 326, .init(background: white, foreground: red)),
         region("followup", "为避免包裹打包完成后重复返工，耽误您的邮寄时间", 45, 605, 325, .init(background: white, foreground: green)),
         region("followup-2", "如有特殊要求备注栏无法描述请提交后及时联系。", 45, 626, 320, .init(background: white, foreground: green)),

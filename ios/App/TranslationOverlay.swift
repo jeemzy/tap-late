@@ -14,7 +14,8 @@ extension TextRegion {
 
     struct Outline {
         let frame: CGRect
-        let stroke: TextInk
+        let stroke: TextInk?
+        var surrounding: TextInk? = nil
     }
 
     struct Artwork {
@@ -97,7 +98,9 @@ extension TextRegion {
                 let nextTop = other.filter { $0.frame.minY >= box.maxY - 0.5 && $0.frame.maxX > leftLimit && $0.frame.minX < rightLimit }
                     .map(\.frame.minY).min() ?? size.height
                 let outline = input.members.count == 1 ? probes.outline(box, input.style) : nil
-                let align: NSTextAlignment = input.result.kind == .processingTime || outline != nil ? .center
+                let centered = input.result.kind == .processingTime || outline != nil ||
+                    (input.result.kind != .paragraph && rowPeers.isEmpty && abs(box.midX - size.width / 2) <= input.minimumFont)
+                let align: NSTextAlignment = centered ? .center
                     : (box.minX > size.width * 0.53 && !rowPeers.isEmpty ? .right : .left)
 
                 if let outline, placeOutlined(input, outline: outline, left: leftLimit, right: rightLimit,
@@ -189,8 +192,10 @@ extension TextRegion {
                 let x = trailing ? outline.frame.maxX - width : outline.frame.minX
                 let frame = CGRect(x: x, y: outline.frame.midY - height / 2, width: width, height: height)
                 guard bounds.contains(frame), frame.maxY < max(nextTop, outline.frame.maxY + 1),
-                      fits(frame, around: original, peers: other, color: input.style.background, clear: clear) else { continue }
-                masks.append(.init(frame: original.offsetBy(dx: 0, dy: offset(at: source.minY)), color: input.style.background))
+                      fits(frame, around: original, peers: other,
+                           color: outline.surrounding ?? input.style.background, clear: clear) else { continue }
+                masks.append(.init(frame: original.offsetBy(dx: 0, dy: offset(at: source.minY)),
+                                   color: outline.surrounding ?? input.style.background))
                 addLabel(input, frame: frame, text: text, padding: pad, radius: height * 0.34, stroke: outline.stroke)
                 return true
             }
@@ -230,14 +235,16 @@ extension TextRegion {
         }
         let dense = inputs.count >= 4
         guard dense || icons.allSatisfy({ $0 != nil }) else { return false }
-        // Keep a clear in-place row when its labels already fit. Rebuild only a verified selector.
-        if icons.allSatisfy({ $0 == nil }) && inputs.allSatisfy({ $0.text(at: $0.minimumFont, alignment: .center).singleLineWidth <= $0.source.width }) {
+        // Rebuild only when at least one label needs the extra space.
+        if inputs.allSatisfy({ $0.text(at: $0.minimumFont, alignment: .center).singleLineWidth <= $0.source.width }) {
             return false
         }
-        let groupBounds = icons.compactMap { $0 }.reduce(source) { $0.union($1) }
+        let surfaces = inputs.map { probes.outline($0.source, $0.style) }
+        let decoration = icons.compactMap { $0 } + surfaces.compactMap { $0?.frame }
+        let groupBounds = decoration.reduce(source) { $0.union($1) }
         let original = groupBounds.insetBy(dx: -scale * 0.30, dy: -scale * 0.26)
             .intersection(CGRect(origin: .zero, size: size))
-        let knownInk = inputs.map { $0.source.insetBy(dx: -scale * 0.24, dy: -scale * 0.2) } + icons.compactMap { $0 }
+        let knownInk = inputs.map { $0.source.insetBy(dx: -scale * 0.24, dy: -scale * 0.2) } + decoration
         guard !peers.contains(where: { $0.frame.intersects(original) }),
               Self.subtract(knownInk, from: original).allSatisfy({ isClear($0, background) }) else { return false }
 
@@ -288,7 +295,7 @@ extension TextRegion {
             }
             let textFrame = CGRect(x: x + spacing + iconSide, y: y + spacing, width: textWidth, height: cellHeight - 2 * spacing)
             labels[input.region.id] = Label(frame: frame, textFrame: textFrame, text: texts[index], appearance: input.style,
-                                             radius: spacing, stroke: nil, detailsOnly: false)
+                                             radius: spacing, stroke: surfaces[index]?.stroke, detailsOnly: false)
         }
         if pictureInPicture { focus.append((target.offsetBy(dx: 0, dy: shift), inputs.count)) }
         return true
@@ -327,9 +334,9 @@ extension TextRegion {
         let end = min(Int(size.height) - 2, Int(floor(next - 2)), start + max(14, Int(size.width * 0.095)))
         guard end >= start else { return nil }
         for y in stride(from: start, through: end, by: 2) {
-            let strip = CGRect(x: 0, y: y - 2, width: size.width, height: 4)
+            let strip = CGRect(x: 0, y: CGFloat(y - 2), width: size.width, height: 4)
             if !regions.contains(where: { $0.frame.intersects(strip) }), probes.stretchable(strip) {
-                return CGRect(x: 0, y: y, width: size.width, height: 1)
+                return CGRect(x: 0, y: CGFloat(y), width: size.width, height: 1)
             }
         }
         return nil

@@ -20,6 +20,9 @@ import Testing
         records.append(session)
         images[session.id] = image
     }
+    func insertStitch(_ session: ScreenshotSession, page: CapturedPage) throws {
+        try insert(session, image: Data())
+    }
     func update(_ session: ScreenshotSession) throws {
         if rejectWrites { throw CocoaError(.fileWriteNoPermission) }
         guard let index = records.firstIndex(where: { $0.id == session.id }) else { throw CocoaError(.fileNoSuchFile) }
@@ -39,6 +42,7 @@ import Testing
     var renderedText = "Blue"
     var unreadableFirst = false
     var omitLast = false
+    var useContextualUnits = false
     private var held: CheckedContinuation<Void, Never>?
     var regions = [
         TextRegion(id: "r001", rawText: "蓝色", confidence: 0.99, rect: PixelRect(x: 10, y: 20, width: 80, height: 30)),
@@ -47,6 +51,10 @@ import Testing
     func recognize(_ session: ScreenshotSession) async throws -> [TextRegion] {
         started.append(session.id); recognized.append(session.id)
         return regions
+    }
+    func translationUnits(for session: ScreenshotSession) -> [TranslationUnit] {
+        useContextualUnits ? TranslationUnit.grouped(session.regions, width: Double(session.width), height: Double(session.height))
+            : session.regions.map(TranslationUnit.init)
     }
     func translate(_ regions: [TextRegion], configuration: EngineConfiguration,
                    emit: @MainActor (String, RegionTranslation) throws -> Void) async throws {
@@ -121,6 +129,41 @@ import Testing
         #expect(engine.translations == [["r001", "r002"], ["r002"]])
         #expect(coordinator.sessions.first?.completeResults?.count == 2)
         #expect(coordinator.sessions.first?.attempt.state == .ready)
+    }
+
+    @Test func `a paragraph is persisted and resumed as one result across stitch tiles`() async throws {
+        let repository = MemoryRepository()
+        let engine = FakeEngine()
+        engine.useContextualUnits = true
+        engine.failAfterOne = true
+        engine.regions = [
+            TextRegion(id: "a", rawText: "若您未填写具体打包要求，仓库将视情况自动去除", confidence: 1,
+                       rect: .init(x: 24, y: 742, width: 400, height: 23)),
+            TextRegion(id: "b", rawText: "鞋盒和广告纸，以节省空间。", confidence: 1,
+                       rect: .init(x: 24, y: 771, width: 270, height: 23)),
+            TextRegion(id: "c", rawText: "提交打包", confidence: 1,
+                       rect: .init(x: 24, y: 899, width: 100, height: 26)),
+        ]
+        let coordinator = try SessionCoordinator(repository: repository, engine: engine)
+        coordinator.setActive(true)
+        let pageID = try coordinator.captureStitch(CapturedPage(directory: .temporaryDirectory, width: 600, tileHeights: [768, 768]))
+        await coordinator.waitUntilIdle()
+        var saved = try #require(repository.records.first)
+        #expect(saved.attempt.state == .failed)
+        #expect(saved.attempt.results.keys.sorted() == ["a"])
+        #expect(saved.result(for: "b")?.coveredRegionIDs == ["a", "b"])
+        saved = try JSONDecoder().decode(ScreenshotSession.self, from: JSONEncoder().encode(saved))
+        coordinator.setActive(false)
+        repository.records = [saved]
+        engine.failAfterOne = false
+        let restored = try SessionCoordinator(repository: repository, engine: engine)
+        try restored.retry(pageID)
+        restored.setActive(true)
+        await restored.waitUntilIdle()
+        #expect(engine.translations == [["a", "c"], ["c"]])
+        #expect(restored.sessions.first?.attempt.state == .ready)
+        #expect(restored.sessions.first?.completeResults?.keys.sorted() == ["a", "c"])
+        #expect(restored.sessions.first?.result(for: "b") == saved.result(for: "a"))
     }
 
     @Test func `suspension checkpoints work and a new coordinator resumes only unfinished regions`() async throws {

@@ -164,7 +164,7 @@ struct ScreenshotCanvas: UIViewRepresentable {
                 guard let (image, transform) = raster(search),
                       let outline = ScreenshotInk.outline(image, around: rect.applying(transform), background: style.background,
                                                           foreground: style.foreground) else { return nil }
-                return .init(frame: outline.frame.applying(transform.inverted()), stroke: outline.stroke)
+                return .init(frame: outline.frame.applying(transform.inverted()), stroke: outline.stroke, surrounding: outline.surrounding)
             }, mark: { rect, color in
                 guard let (image, transform) = raster(rect) else { return nil }
                 return ScreenshotInk.mark(image, in: rect.applying(transform), background: color)?.applying(transform.inverted())

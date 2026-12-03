@@ -63,7 +63,7 @@ Open a join preview to adjust where either screenshot ends or starts, then tap *
 
 - The original opens immediately. Queued, reading, translating, download-needed, empty, and failed states explain progress.
 - Pinch and pan natively. Use the layers control for original/translated view. Tap a text region for selectable original/full translation and copy controls in the details island. Zoom small text areas before tapping if necessary.
-- The translated view uses nearby whitespace and wraps English text. Crowded controls may move into extra rows. Scroll to continue reading. Tap a translated label to inspect its original region. The Original view keeps the screenshot layout, and translated text keeps the sampled colors where available.
+- The translated view wraps English within its control or paragraph. Verified selector items can move into extra rows with their icons. Tap a region for its full translation, including regions whose originals stay visible when there is too little space. The Original view keeps the source layout. Choose **Translate again** to apply paragraph translation to older captures.
 - Every capture is saved; work runs in capture order. The newest original opens immediately while earlier captures finish. History shows the status of unfinished captures; **Open last screenshot** returns to the latest one.
 - First results can appear progressively. **Retry unfinished regions** keeps completed work and recognized geometry. **Translate again** starts a replacement, keeping the previous complete result visible until the replacement succeeds.
 - Leaving the app does not guarantee background completion. Work is checkpointed and resumed when you return. An unavailable engine never automatically switches to another provider.

@@ -66,6 +66,7 @@ struct ScreenshotInk {
         let area = source.insetBy(dx: -source.height * 0.86, dy: -source.height * 0.72).integral
         guard let raster = raster(image, in: area, limit: 160) else { return nil }
         let local = raster.local(source)
+        if let filled = filledControl(raster, around: local, fill: background) { return filled }
         let x0 = max(0, Int(local.minX + local.width * 0.10))
         let x1 = min(raster.width, Int(local.maxX - local.width * 0.10))
         guard x1 - x0 >= 4 else { return nil }
@@ -88,6 +89,32 @@ struct ScreenshotInk {
               let right = (min(raster.width, Int(local.maxX.rounded(.up)))..<raster.width).last(where: side),
               left > 0, right < raster.width - 1 else { return nil }
         return .init(frame: raster.frame(x: left, y: top, width: right - left + 1, height: bottom - top + 1), stroke: edge)
+    }
+
+    private static func filledControl(_ raster: Raster, around source: CGRect, fill: TextInk) -> TranslationOverlay.Outline? {
+        // A saturated fill can be distinguished from the page even when its text
+        // is white and the button has no separate outline.
+        let saturation = Int(max(fill.red, fill.green, fill.blue)) - Int(min(fill.red, fill.green, fill.blue))
+        guard saturation >= 13, raster.width >= 8, raster.height >= 8 else { return nil }
+        let center = min(raster.width - 1, max(0, Int(source.midX)))
+        let y0 = max(0, Int(source.minY) - 1)
+        let y1 = min(raster.height - 1, Int(source.maxY.rounded(.up)))
+        let tolerance = saturation > 35 ? 33 : 15
+        func isFill(_ x: Int, _ y: Int) -> Bool { raster.ink(x, y).distanceSquared(to: fill) < tolerance * tolerance }
+        guard y0 < y1, isFill(center, y0), isFill(center, y1),
+              let firstOutside = stride(from: y0, through: 0, by: -1).first(where: { !isFill(center, $0) }),
+              let lastOutside = (y1..<raster.height).first(where: { !isFill(center, $0) }) else { return nil }
+        let middle = (y0 + y1) / 2
+        let leftEdge = max(0, Int(source.minX) - 1)
+        let rightEdge = min(raster.width - 1, Int(source.maxX.rounded(.up)))
+        guard isFill(leftEdge, middle), isFill(rightEdge, middle),
+              let left = stride(from: leftEdge, through: 0, by: -1).first(where: { !isFill($0, middle) }),
+              let right = (rightEdge..<raster.width).first(where: { !isFill($0, middle) }) else { return nil }
+        let surrounding = raster.ink(center, firstOutside)
+        guard surrounding.distanceSquared(to: fill) >= (tolerance + 5) * (tolerance + 5),
+              surrounding.distanceSquared(to: raster.ink(center, lastOutside)) <= tolerance * tolerance else { return nil }
+        return .init(frame: raster.frame(x: left + 1, y: firstOutside + 1, width: right - left - 1,
+                                         height: lastOutside - firstOutside - 1), stroke: nil, surrounding: surrounding)
     }
 
     /// Repeating a vertically uniform strip preserves card rails and section backgrounds.

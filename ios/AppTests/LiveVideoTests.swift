@@ -79,6 +79,53 @@ import TapLateCore
         for label in english { #expect(text.contains(label.lowercased())) }
     }
 
+    @Test func selectorKeepsTheThreeSourceIconsWithTheirEnglishLabels() async throws {
+        let size = CGSize(width: 420, height: 236)
+        let white = TextInk(red: 255, green: 255, blue: 255)
+        let black = TextInk(red: 0, green: 0, blue: 0)
+        let source = ["官方资讯", "新手指引", "限制物品"]
+        let regions = source.enumerated().map { index, text in
+            TextRegion(id: String(index), rawText: text, confidence: 1,
+                       rect: .init(x: Double(47 + 136 * index), y: 82, width: 62, height: 16),
+                       appearance: TextAppearance(background: white, foreground: black))
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = try #require(UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            for (index, region) in regions.enumerated() {
+                let icon = CGRect(x: region.frame.minX - 25, y: 84, width: 13, height: 13)
+                [UIColor.systemOrange, UIColor.systemBlue, UIColor.systemGreen][index].setFill()
+                UIBezierPath(roundedRect: icon, cornerRadius: CGFloat(index * 3)).fill()
+                (region.rawText as NSString).draw(at: region.frame.origin, withAttributes: [.font: UIFont.systemFont(ofSize: 13)])
+            }
+        }.cgImage)
+        let results = Dictionary(uniqueKeysWithValues: TranslationUnit.grouped(regions, width: 420, height: 236).map { unit in
+            (unit.id, RegionTranslation(source: unit.source, translation: unit.fixedTranslation))
+        })
+        let layout = TranslationOverlay(size: size, regions: regions, results: results, minimumFont: 24,
+                                        pictureInPicture: true, appearance: { $0.appearance },
+                                        probes: .init(mark: { ScreenshotInk.mark(image, in: $0, background: $1) },
+                                                      stretchable: { ScreenshotInk.stretchable(image, in: $0) }),
+                                        isClear: { ScreenshotInk.isClear(image, in: $0, background: $1) })
+        #expect(layout.artwork.count == 3)
+        for artwork in layout.artwork {
+            let item = try #require(layout.labels[artwork.regionID])
+            #expect(item.frame.contains(artwork.destination))
+            #expect(!item.textFrame.intersects(artwork.destination))
+        }
+        let rendered = try #require(LiveVideo.sample(image: image, regions: regions, results: results, nearby: true))
+        let frame = try #require(rendered.withUnsafeSampleBuffer { buffer -> CGImage? in
+            guard let pixels = buffer.imageBuffer else { return nil }
+            let image = CIImage(cvPixelBuffer: pixels)
+            return CIContext().createCGImage(image, from: image.extent)
+        })
+        let recognized = try await VisionRecognition.regions(in: frame)
+            .map(\.rawText).joined(separator: " ").lowercased()
+        for term in ["official updates", "getting started", "restricted items"] { #expect(recognized.contains(term)) }
+    }
+
     @Test func nearbyWindowHasAnOuterGreenRimAndInnerBlackRimWithClearContent() throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
