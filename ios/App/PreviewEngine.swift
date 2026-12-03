@@ -74,7 +74,8 @@ import TapLateCore
         if !recognizedIDs.contains(session.id) { recognizedIDs.append(session.id) }
         let args = ProcessInfo.processInfo.arguments
         let index = recognizedIDs.firstIndex(of: session.id)
-        let second = ((args.contains("--warm-capture") || args.contains("--warm-link")) && index == 1) || (args.contains("--warm-inbox") && index == 2)
+        let second = ((args.contains("--warm-capture") || args.contains("--warm-link")) && index == 1)
+            || (args.contains("--warm-inbox") && index == 2) || args.contains("--cold-link")
         return Self.regions.map { region in
             let r = region.rect, scale = Self.pixelScale
             let source = second && region.id == "r001" ? "红色" : region.rawText
@@ -138,6 +139,11 @@ import TapLateCore
     }
 
     static let linkFixture = "20261203-074600-012-9"
+    static let linkURL = URL(string: "taplate://import?capture=" + linkFixture)!
+
+    static func openFixtureLink() {
+        UIApplication.shared.open(linkURL)
+    }
 
     static func prepareLinkCapture(_ inbox: CaptureInbox) async throws {
         try await Task.sleep(for: .seconds(2))

@@ -90,8 +90,19 @@ import UIKit
         Self.inboxLog.debug("Capture link received")
         do {
             if try repository.hasReceivedCapture(inbox.id(forFilename: link.filename)) { return }
-            if !wakeups.names.contains(link.filename) { inbox.retry(filename: link.filename) }
+            let firstRequest = !wakeups.names.contains(link.filename)
+            if firstRequest { inbox.retry(filename: link.filename) }
             wakeups.enqueue(link)
+            #if DEBUG
+            let arguments = ProcessInfo.processInfo.arguments
+            if isPreview, firstRequest, link.token == PreviewEngine.linkFixture,
+               arguments.contains("--warm-link") || arguments.contains("--cold-link") {
+                Task {
+                    do { try await PreviewEngine.prepareLinkCapture(inbox) }
+                    catch { self.error = error.localizedDescription }
+                }
+            }
+            #endif
             Task { await scanInbox() }
         } catch { self.error = error.localizedDescription }
     }
@@ -173,7 +184,8 @@ import UIKit
 
     func seedPreviewIfNeeded() {
         #if DEBUG
-        guard isPreview, !ProcessInfo.processInfo.arguments.contains("--stitch-review"),
+        let arguments = ProcessInfo.processInfo.arguments
+        guard isPreview, !arguments.contains("--stitch-review"), !arguments.contains("--cold-link"),
               let coordinator, coordinator.sessions.isEmpty else { return }
         do {
             let image = PackingPreview.enabled ? PackingPreview.image()

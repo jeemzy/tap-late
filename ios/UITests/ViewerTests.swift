@@ -129,15 +129,29 @@ import UIKit
         let region = app.buttons["region-r001"]
         XCTAssertTrue(region.waitForExistence(timeout: 20))
         app.buttons["More"].tap()
-        app.buttons["Prepare delayed link capture"].tap()
-        let link = try XCTUnwrap(URL(string: "taplate://import?capture=20261203-074600-012-9"))
-        app.open(link)
+        // XCUIApplication.open launches another process. Use UIKit's registered URL route
+        // inside the running process so the existing viewer and inbox stay alive.
+        app.buttons["Open screenshot link"].tap()
         let finished = expectation(for: NSPredicate(format: "label == %@", "红色, Red"), evaluatedWith: region)
         wait(for: [finished], timeout: 20)
         XCTAssertGreaterThan(try redPixelFraction(app.screenshot()), 0.08)
-        app.open(link)
+        app.buttons["More"].tap()
+        app.buttons["Open screenshot link"].tap()
         goBack(app)
         XCTAssertEqual(app.buttons.matching(identifier: "history-session").count, 2)
+    }
+
+    func testRegisteredURLStartsTranslationOnColdLaunch() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--cold-link"]
+        let link = try XCTUnwrap(URL(string: "taplate://import?capture=20261203-074600-012-9"))
+        app.open(link)
+        let region = app.buttons["region-r001"]
+        let finished = expectation(for: NSPredicate(format: "label == %@", "红色, Red"), evaluatedWith: region)
+        wait(for: [finished], timeout: 20)
+        XCTAssertGreaterThan(try redPixelFraction(app.screenshot()), 0.08)
+        goBack(app)
+        XCTAssertEqual(app.buttons.matching(identifier: "history-session").count, 1)
     }
 
     func testActiveInboxAutomaticallyOpensNewestOfTwoCaptures() throws {
