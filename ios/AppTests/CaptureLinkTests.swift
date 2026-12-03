@@ -29,6 +29,13 @@ struct CaptureLinkTests {
         #expect(String(decoding: bytes, as: UTF8.self) == link.url.absoluteString)
     }
 
+    @Test func namedCapturesKeepCaptureOrderAcrossDelayedWrites() throws {
+        let older = try #require(CaptureLink.captureTime(for: "capture-20261203-074600-012-9.png"))
+        let newer = try #require(CaptureLink.captureTime(for: "capture-20261203-074600-022-1.png"))
+        #expect(older < newer)
+        #expect(CaptureLink.captureTime(for: "photo.png") == nil)
+    }
+
     @Test func duplicateWakeupsPreserveTheFirstActiveDeadline() throws {
         let link = try #require(CaptureLink(url: URL(string: "taplate://import?capture=\(token)")!))
         var requests = CaptureWakeups()
@@ -37,7 +44,8 @@ struct CaptureLinkTests {
         #expect(requests.expired(at: start).isEmpty)
         requests.enqueue(link)
         #expect(requests.expired(at: start.addingTimeInterval(4.99)).isEmpty)
-        #expect(requests.expired(at: start.addingTimeInterval(5)) == [link.filename])
+        requests.sawUnreadable(link.filename)
+        #expect(requests.expired(at: start.addingTimeInterval(5)) == [.init(filename: link.filename, unreadable: true)])
         #expect(requests.expired(at: start.addingTimeInterval(6)).isEmpty)
     }
 }

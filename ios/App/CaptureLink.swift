@@ -15,6 +15,21 @@ struct CaptureLink: Equatable {
 
     var filename: String { "capture-\(token).png" }
     var url: URL { URL(string: "taplate://import?capture=\(token)")! }
+    static func captureTime(for filename: String) -> Date? {
+        guard filename.hasPrefix("capture-"), filename.hasSuffix(".png") else { return nil }
+        let token = String(filename.dropFirst("capture-".count).dropLast(".png".count))
+        guard token.range(of: #"\A[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9]{1,9}\z"#, options: .regularExpression) != nil else { return nil }
+        return timestamp.date(from: String(token.prefix(19)))
+    }
+
+    private static let timestamp: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.calendar = Calendar(identifier: .gregorian)
+        format.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        return format
+    }()
+
     var encodedPayload: String {
         Data(url.absoluteString.utf8).base64EncodedString()
             .addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
@@ -35,21 +50,39 @@ struct CaptureLink: Equatable {
 
 /// A URL can be delivered before the guest is active or before its file appears.
 struct CaptureWakeups {
-    private var pending: Set<String> = []
-    private var deadlines: [String: Date] = [:]
-    var names: Set<String> { pending }
-
-    mutating func enqueue(_ link: CaptureLink) { pending.insert(link.filename) }
-
-    mutating func finish(_ filename: String) {
-        pending.remove(filename)
-        deadlines.removeValue(forKey: filename)
+    struct Expired: Equatable {
+        let filename: String
+        let unreadable: Bool
     }
 
-    mutating func expired(at now: Date) -> [String] {
-        for name in pending where deadlines[name] == nil { deadlines[name] = now.addingTimeInterval(5) }
-        let expired = pending.filter { (deadlines[$0] ?? .distantFuture) <= now }.sorted()
-        for name in expired { finish(name) }
+    private struct Request {
+        var deadline: Date?
+        var unreadable = false
+    }
+
+    private var pending: [String: Request] = [:]
+    var names: Set<String> { Set(pending.keys) }
+
+    mutating func enqueue(_ link: CaptureLink) {
+        if pending[link.filename] == nil { pending[link.filename] = Request() }
+    }
+
+    mutating func sawUnreadable(_ filename: String) { pending[filename]?.unreadable = true }
+    mutating func finish(_ filename: String) { pending.removeValue(forKey: filename) }
+
+    mutating func expired(at now: Date) -> [Expired] {
+        let names = pending.keys.sorted()
+        var expired: [Expired] = []
+        for name in names {
+            guard var request = pending[name] else { continue }
+            if let deadline = request.deadline, deadline <= now {
+                expired.append(Expired(filename: name, unreadable: request.unreadable))
+                finish(name)
+            } else if request.deadline == nil {
+                request.deadline = now.addingTimeInterval(5)
+                pending[name] = request
+            }
+        }
         return expired
     }
 }

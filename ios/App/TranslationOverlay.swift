@@ -80,7 +80,8 @@ extension TextRegion {
             }
             guard !inputs.isEmpty else { continue }
 
-            if inputs.count >= 3, inputs.allSatisfy({ $0.members.count == 1 }),
+            let rowReady = row.allSatisfy { results[$0.id] != nil || $0.rawText.range(of: "\\p{Han}", options: .regularExpression) == nil }
+            if rowReady, inputs.count >= 3, inputs.allSatisfy({ $0.members.count == 1 }),
                placeSelector(inputs, row: row, regions: regions, margin: margin, pictureInPicture: pictureInPicture,
                              probes: probes, isClear: isClear) {
                 continue

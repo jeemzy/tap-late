@@ -9,7 +9,8 @@ import UniformTypeIdentifiers
         let id: UUID
         let modified: Date
         let size: Int
-        var sortKey: (Date, String) { (modified, url.lastPathComponent) }
+        let capturedAt: Date?
+        var sortKey: (Date, String) { (capturedAt ?? modified, url.lastPathComponent) }
     }
 
     private struct Observation {
@@ -120,7 +121,9 @@ import UniformTypeIdentifiers
         let info = try fresh.resourceValues(forKeys: keys)
         guard info.isRegularFile == true, info.isSymbolicLink != true,
               let modified = info.contentModificationDate, let size = info.fileSize else { return nil }
-        return Entry(url: fresh, id: id, modified: modified, size: size)
+        let timestamp = fresh.deletingLastPathComponent().path == documents.path
+            ? CaptureLink.captureTime(for: fresh.lastPathComponent) : nil
+        return Entry(url: fresh, id: id, modified: modified, size: size, capturedAt: timestamp)
     }
 
     private static func captureID(_ name: String) -> UUID {

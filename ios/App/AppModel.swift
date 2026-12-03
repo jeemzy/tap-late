@@ -151,16 +151,21 @@ import UIKit
                     if targeted { wakeups.finish(filename) }
                     try inbox.stored(entry)
                 } catch {
-                    if targeted, (error as? ImageImportError) == .invalid { continue }
+                    if targeted, (error as? ImageImportError) == .invalid {
+                        wakeups.sawUnreadable(filename)
+                        continue
+                    }
                     if targeted { wakeups.finish(filename) }
                     inbox.report(entry)
                     self.error = "Could not import \(filename). " + error.localizedDescription
                         + " The inbox copy is still available. Replace it with a complete image or tap Retry."
                 }
             }
-            if inboxActive, !wakeups.expired(at: Date()).isEmpty {
-                Self.inboxLog.debug("Capture link expired before its file was available")
-                error = "The screenshot did not arrive in Translate Inbox. Check that Save File uses the same LiveContainer guest and run the Shortcut again."
+            if inboxActive, let expired = wakeups.expired(at: Date()).last {
+                Self.inboxLog.debug("Capture link expired before it could be imported")
+                error = expired.unreadable
+                    ? "The screenshot arrived but could not be opened as a complete PNG. Check Set Name and Save File in the Shortcut, then run it again."
+                    : "The screenshot did not arrive in Translate Inbox. Check that Save File uses the same LiveContainer guest and run the Shortcut again."
             }
         } catch {
             self.error = "Translate Inbox could not be read. Check the guest’s Documents folder and reopen tap-late."
