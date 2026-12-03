@@ -154,9 +154,11 @@ extension TextRegion {
                              clear: (CGRect, TextInk) -> Bool) -> (CGRect, NSAttributedString)? {
         let source = input.source
         let prose = input.result.kind == .paragraph || input.result.kind == .processingTime
+        // Wide text already has a usable column, which may have subtle field borders.
+        let keepColumn = prose || source.width >= bounds.width * 0.62
         for font in input.sizes {
             let text = input.text(at: font, alignment: alignment)
-            let desired = prose ? source.width : max(source.width, text.singleLineWidth + 2)
+            let desired = keepColumn ? source.width : max(source.width, text.singleLineWidth + 2)
             let wide = min(right - left, desired)
             let widths = [wide, max(source.width, (wide + source.width) / 2), source.width]
             for width in widths where width > 1 {

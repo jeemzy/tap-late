@@ -70,6 +70,23 @@ import TapLateCore
         #expect(rendered.radius >= 18)
     }
 
+    @Test func widePlaceholderWrapsWithoutCoveringTheFieldBorder() throws {
+        let field = CGRect(x: 28, y: 62, width: 364, height: 91)
+        let source = CGRect(x: 41, y: 75, width: 306, height: 17)
+        let placeholder = region("placeholder", "请填写您的特殊打包需求，客服及仓库人员均可见", source)
+        let hint = "Enter any special packing instructions. Customer service and warehouse staff can see this note."
+        let layout = TranslationOverlay(size: CGSize(width: 420, height: 181), regions: [placeholder],
+                                        results: ["placeholder": .init(source: placeholder.rawText, translation: hint)],
+                                        minimumFont: 13, appearance: { $0.appearance }, isClear: { _, _ in true })
+        let rendered = try #require(layout.labels["placeholder"])
+        #expect(rendered.text.string == hint)
+        #expect(!rendered.detailsOnly)
+        #expect(rendered.frame.minX == source.minX)
+        #expect(rendered.frame.width == source.width)
+        #expect(rendered.frame.height > source.height)
+        #expect(field.insetBy(dx: 2, dy: 2).contains(rendered.frame))
+    }
+
     @Test func longParagraphGrowsInsideItsCardAsOneBlock() throws {
         let first = region("a", "若您未填写具体打包要求，仓库将视情况自动去除",
                            CGRect(x: 35, y: 65, width: 242, height: 15))
