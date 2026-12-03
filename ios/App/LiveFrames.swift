@@ -115,7 +115,11 @@ final class LiveFrameSampler {
         let original = UIImage(cgImage: image)
         let layout = TranslationOverlay(size: original.size, regions: regions, results: results,
                                         minimumFont: max(14, content.width * 0.063) / scale,
-                                        appearance: { $0.appearance },
+                                        pictureInPicture: true, appearance: { $0.appearance },
+                                        probes: .init(outline: { rect, colors in
+            ScreenshotInk.outline(image, around: rect, background: colors.background, foreground: colors.foreground)
+        }, mark: { ScreenshotInk.mark(image, in: $0, background: $1) },
+           stretchable: { ScreenshotInk.stretchable(image, in: $0) }),
                                         isClear: { ScreenshotInk.isClear(image, in: $0, background: $1) })
         let viewportHeight = min(content.height / scale, layout.height)
         let top = layout.focusOffset(viewportHeight: viewportHeight)
@@ -133,19 +137,29 @@ final class LiveFrameSampler {
         for slice in layout.slices where slice.destination.intersects(viewport) {
             ctx.saveGState()
             ctx.clip(to: slice.destination)
-            original.draw(in: CGRect(origin: CGPoint(x: 0, y: slice.destination.minY - slice.source.minY),
-                                     size: original.size))
+            let scaleY = slice.destination.height / slice.source.height
+            original.draw(in: CGRect(x: 0, y: slice.destination.minY - slice.source.minY * scaleY,
+                                     width: original.size.width, height: original.size.height * scaleY))
             ctx.restoreGState()
         }
-        for label in layout.labels.values where label.erase.intersects(viewport) {
-            ctx.setFillColor(label.appearance.background.uiColor.cgColor)
-            ctx.fill(label.erase)
+        for mask in layout.masks where mask.frame.intersects(viewport) {
+            ctx.setFillColor(mask.color.uiColor.cgColor)
+            ctx.fill(mask.frame)
         }
         for label in layout.labels.values where label.frame.intersects(viewport) {
             ctx.setFillColor(label.appearance.background.uiColor.cgColor)
-            ctx.addPath(CGPath(roundedRect: label.frame, cornerWidth: label.padding, cornerHeight: label.padding, transform: nil))
-            ctx.fillPath()
+            let shape = CGPath(roundedRect: label.frame.insetBy(dx: 0.5, dy: 0.5),
+                               cornerWidth: label.radius, cornerHeight: label.radius, transform: nil)
+            ctx.addPath(shape)
+            if let stroke = label.stroke {
+                ctx.setStrokeColor(stroke.uiColor.cgColor)
+                ctx.setLineWidth(max(1, label.frame.height * 0.045))
+                ctx.drawPath(using: .fillStroke)
+            } else { ctx.fillPath() }
             label.text.draw(with: label.textFrame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        }
+        for artwork in layout.artwork where artwork.destination.intersects(viewport) {
+            if let icon = image.cropping(to: artwork.source.integral) { UIImage(cgImage: icon).draw(in: artwork.destination) }
         }
         ctx.restoreGState()
         return true

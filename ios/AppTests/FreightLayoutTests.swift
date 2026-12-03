@@ -25,16 +25,17 @@ import TapLateCore
             ($0.0, RegionTranslation(source: $0.0, translation: $0.1))
         })
         translations["other"] = .init(source: unrelated.rawText, translation: "Other")
+        let icon = CGRect(x: 60, y: 93, width: 8, height: 10)
         let layout = TranslationOverlay(size: CGSize(width: 350, height: 300), regions: regions,
                                         results: translations, minimumFont: 14, appearance: { _ in style },
-                                        isClear: { rect, _ in !rect.intersects(CGRect(x: 58, y: 94, width: 10, height: 13)) })
+                                        probes: .init(mark: { area, _ in area.contains(icon) ? icon : nil }),
+                                        isClear: { rect, _ in !rect.intersects(icon) })
         let placements = try source.map { try #require(layout.labels[$0]) }
         for (index, label) in placements.enumerated() {
             #expect(label.text.string == labels[index])
-            #expect(label.frame.width >= label.text.singleLineWidth || label.frame.height > 18)
-            #expect(label.frame.height >= label.text.wrappedHeight(at: label.frame.width))
+            #expect(!label.detailsOnly)
+            #expect(label.textFrame.height + 0.01 >= label.text.wrappedHeight(at: label.textFrame.width))
             #expect(label.frame.intersection(layout.sourceFrame(price)).isEmpty)
-            #expect(label.erase.width == 44)
             #expect(label.frame.maxX <= 350)
         }
         for (index, label) in placements.enumerated() {
@@ -45,10 +46,9 @@ import TapLateCore
             }
         }
         if horizontal {
-            #expect(layout.height > 300)
-            #expect(layout.sourceFrame(unrelated).minY > 242)
-            let bottom = try #require(placements.map(\.frame.maxY).max())
-            #expect(layout.focusOffset(viewportHeight: 112) + 112 >= bottom)
+            let artwork = try #require(layout.artwork.first)
+            #expect(layout.labels[artwork.regionID]?.frame.contains(artwork.destination) == true)
+            #expect(layout.sourceFrame(unrelated).minY == 242)
         }
     }
 }

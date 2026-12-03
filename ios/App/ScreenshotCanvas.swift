@@ -58,17 +58,33 @@ struct ScreenshotCanvas: UIViewRepresentable {
                 c.canvas?.addSubview(button)
                 c.buttons[region.id] = button
             }
+            let anchor = c.anchors[region.id] ?? region.id
             let label = c.layout?.labels[region.id]
-            button.frame = label?.frame ?? c.layout?.sourceFrame(region) ?? region.frame
-            button.backgroundColor = label?.appearance.background.uiColor ?? .clear
-            let padding = label?.padding ?? 0
-            button.overlay.frame = button.bounds.insetBy(dx: padding, dy: padding)
-            button.layer.cornerRadius = padding
+            let source = c.layout?.sourceFrame(region) ?? region.frame
+            button.isHidden = translated && anchor != region.id && c.layout?.labels[anchor]?.detailsOnly == false
+            button.frame = label.map { $0.detailsOnly ? $0.frame.union(source) : $0.frame } ?? source
+            if let label {
+                button.decoration.frame = label.frame.offsetBy(dx: -button.frame.minX, dy: -button.frame.minY)
+                button.decoration.backgroundColor = label.appearance.background.uiColor
+                button.decoration.layer.cornerRadius = label.radius
+                button.decoration.layer.borderWidth = label.stroke == nil ? 0 : max(1, label.frame.height * 0.045)
+                button.decoration.layer.borderColor = label.stroke?.uiColor.cgColor
+                button.overlay.frame = label.textFrame.offsetBy(dx: -button.frame.minX, dy: -button.frame.minY)
+            }
+            button.decoration.isHidden = label == nil
             button.overlay.display(label?.text)
-            button.layer.borderWidth = selectedID == region.id ? 3 : 0
+            if let (icon, frame) = c.artwork[region.id] {
+                button.artwork.image = icon
+                button.artwork.frame = frame.offsetBy(dx: -button.frame.minX, dy: -button.frame.minY)
+            } else {
+                button.artwork.image = nil
+            }
+            let selected = translated ? selectedID.map { c.anchors[$0] ?? $0 } == region.id : selectedID == region.id
+            button.layer.borderWidth = selected ? 3 : 0
             button.layer.borderColor = UIColor.systemBlue.cgColor
-            button.isSelected = selectedID == region.id
-            let text = results[region.id]?.translation
+            button.layer.cornerRadius = label?.radius ?? 0
+            button.isSelected = selected
+            let text = results[anchor]?.translation
             button.accessibilityLabel = region.rawText + (text.map { ", " + $0 } ?? ", not translated")
             button.accessibilityHint = "Shows selectable original text and full translation"
         }
@@ -81,7 +97,7 @@ struct ScreenshotCanvas: UIViewRepresentable {
             c.previousCoveredHeight = coveredHeight
             c.previousTopHeight = coveredTopHeight
             c.refreshInsets(preservingOffset: true, constrainTop: topObstructionShrank)
-            if let selectedID, let button = c.buttons[selectedID] { c.reveal(button, announce: formerSelection != selectedID) }
+            if let selectedID, let button = c.buttons[translated ? c.anchors[selectedID] ?? selectedID : selectedID] { c.reveal(button, announce: formerSelection != selectedID) }
             else if let formerSelection, let button = c.buttons[formerSelection] {
                 UIAccessibility.post(notification: .layoutChanged, argument: button)
             }
@@ -95,6 +111,8 @@ struct ScreenshotCanvas: UIViewRepresentable {
         var fitWidth = false
         var sourceHeight: CGFloat = 0
         var layout: TranslationOverlay?
+        var anchors: [String: String] = [:]
+        var artwork: [String: (UIImage, CGRect)] = [:]
         private var lastRegions: [TextRegion] = []
         private var lastResults: [String: RegionTranslation] = [:]
         private var lastTranslated: Bool?
@@ -117,47 +135,65 @@ struct ScreenshotCanvas: UIViewRepresentable {
             lastRegions = regions
             lastResults = results
             lastTranslated = translated
-            func source(_ rect: CGRect) -> (CGImage, CGRect)? {
+            anchors = RegionTranslation.anchorIDs(in: results)
+            func raster(_ rect: CGRect) -> (CGImage, CGAffineTransform)? {
                 guard let index = page.tiles.firstIndex(where: { $0.frame.contains(rect) }) else { return nil }
                 let tile = page.tiles[index]
-                let local = rect.offsetBy(dx: 0, dy: -tile.frame.minY)
-                if let pixels = tile.image?.cgImage { return (pixels, local) }
-
-                // Repeated translation updates only need a small geometry sample,
-                // so the full-resolution tiles stay in the scroll view's cache.
-                if whitespaceTiles[index] == nil, let url = tile.url,
-                   let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
-                    whitespaceTiles[index] = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                if tile.image == nil, whitespaceTiles[index] == nil, let url = tile.url,
+                   let file = CGImageSourceCreateWithURL(url as CFURL, nil) {
+                    whitespaceTiles[index] = CGImageSourceCreateThumbnailAtIndex(file, 0, [
                         kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 360
+                        kCGImageSourceThumbnailMaxPixelSize: 480
                     ] as CFDictionary)
                 }
-                guard let pixels = whitespaceTiles[index] else { return nil }
-                return (pixels, local.applying(CGAffineTransform(scaleX: CGFloat(pixels.width) / tile.frame.width,
-                                                                  y: CGFloat(pixels.height) / tile.frame.height)))
+                guard let pixels = tile.image?.cgImage ?? whitespaceTiles[index] else { return nil }
+                let transform = CGAffineTransform(translationX: 0, y: -tile.frame.minY)
+                    .concatenating(CGAffineTransform(scaleX: CGFloat(pixels.width) / tile.frame.width,
+                                                    y: CGFloat(pixels.height) / tile.frame.height))
+                return (pixels, transform)
             }
 
-            // Normalize to the available iPhone width so short source labels never
-            // force the English glyphs below the reading size at initial zoom.
-            let screenWidth = scroll.bounds.width > 0 ? scroll.bounds.width : 390
-            layout = translated ? TranslationOverlay(size: page.size, regions: regions, results: results,
-                                                     minimumFont: 13 * page.size.width / screenWidth,
-                                                     appearance: { region in
-                if let appearance = region.appearance { return appearance }
-                guard let (image, rect) = source(region.frame),
-                      let colors = ScreenshotInk.sample(image, in: rect) else { return nil }
-                return TextAppearance(background: colors.background, foreground: colors.foreground)
-            }, isClear: { rect, color in
-                guard let (image, local) = source(rect) else { return false }
-                return ScreenshotInk.isClear(image, in: local, background: color)
-            }) : nil
+            let availableWidth = max(1, scroll.bounds.width - scroll.safeAreaInsets.left - scroll.safeAreaInsets.right)
+            let availableHeight = max(1, scroll.bounds.height - scroll.safeAreaInsets.top - scroll.safeAreaInsets.bottom)
+            let fitted = page.stitched ? availableWidth / page.size.width
+                : min(availableWidth / page.size.width, availableHeight / page.size.height)
+            let initialScale = scroll.bounds.width > 1 && scroll.bounds.height > 1 ? fitted : 390 / page.size.width
             let originalFrame = CGRect(origin: .zero, size: page.size)
+            let probes = TranslationOverlay.Probes(outline: { rect, style in
+                let search = rect.insetBy(dx: -rect.height, dy: -rect.height).intersection(originalFrame)
+                guard let (image, transform) = raster(search),
+                      let outline = ScreenshotInk.outline(image, around: rect.applying(transform), background: style.background,
+                                                          foreground: style.foreground) else { return nil }
+                return .init(frame: outline.frame.applying(transform.inverted()), stroke: outline.stroke)
+            }, mark: { rect, color in
+                guard let (image, transform) = raster(rect) else { return nil }
+                return ScreenshotInk.mark(image, in: rect.applying(transform), background: color)?.applying(transform.inverted())
+            }, stretchable: { rect in
+                guard let (image, transform) = raster(rect) else { return false }
+                let local = rect.applying(transform)
+                // A downsampled tile still needs multiple pixel rows for the check.
+                return ScreenshotInk.stretchable(image, in: local.insetBy(dx: 0, dy: -max(0, (4 - local.height) / 2)))
+            })
+            layout = translated ? TranslationOverlay(size: page.size, regions: regions, results: results,
+                                                     minimumFont: 13 / max(0.001, initialScale), appearance: { region in
+                if let appearance = region.appearance { return appearance }
+                guard let (image, transform) = raster(region.frame),
+                      let colors = ScreenshotInk.sample(image, in: region.frame.applying(transform)) else { return nil }
+                return TextAppearance(background: colors.background, foreground: colors.foreground)
+            }, probes: probes, isClear: { rect, color in
+                guard let (image, transform) = raster(rect) else { return false }
+                return ScreenshotInk.isClear(image, in: rect.applying(transform), background: color)
+            }) : nil
             backdrop.setSlices(layout?.slices ?? [.init(source: originalFrame, destination: originalFrame)])
+            artwork.removeAll(keepingCapacity: true)
+            for item in layout?.artwork ?? [] {
+                if let image = page.image(in: item.source) { artwork[item.regionID] = (image, item.destination) }
+            }
             eraseViews.forEach { $0.removeFromSuperview() }
-            eraseViews = (layout?.labels.values.map { label in
-                let view = UIView(frame: label.erase)
+            eraseViews = (layout?.masks.map { mask in
+                let view = UIView(frame: mask.frame)
                 view.isUserInteractionEnabled = false
-                view.backgroundColor = label.appearance.background.uiColor
+                view.backgroundColor = mask.color.uiColor
                 canvas.insertSubview(view, aboveSubview: backdrop)
                 return view
             } ?? [])
@@ -260,12 +296,19 @@ final class CanvasScrollView: UIScrollView {
 }
 
 final class OverlayButton: UIButton {
+    let decoration = UIView()
+    let artwork = UIImageView()
     let overlay = OverlayTextLabel()
 
     init() {
         super.init(frame: .zero)
         clipsToBounds = true
+        decoration.isUserInteractionEnabled = false
+        artwork.isUserInteractionEnabled = false
+        artwork.contentMode = .scaleAspectFit
         overlay.isUserInteractionEnabled = false
+        addSubview(decoration)
+        addSubview(artwork)
         addSubview(overlay)
     }
 

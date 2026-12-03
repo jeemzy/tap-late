@@ -38,7 +38,7 @@ public struct TextInk: Codable, Sendable, Equatable, Hashable {
 }
 
 /// An ink color on a UTF-16 range of the accompanying source or target text.
-public struct TextColorSpan: Codable, Sendable, Equatable {
+public struct TextColorSpan: Codable, Sendable, Hashable {
     public let location: Int
     public let length: Int
     public let ink: TextInk
@@ -50,7 +50,7 @@ public struct TextColorSpan: Codable, Sendable, Equatable {
     }
 }
 
-public struct TextAppearance: Codable, Sendable, Equatable {
+public struct TextAppearance: Codable, Sendable, Hashable {
     public let background: TextInk
     public let foreground: TextInk
     public let colors: [TextColorSpan]
@@ -81,18 +81,40 @@ public struct RegionTranslation: Codable, Sendable, Equatable {
     public let translation: String?
     public let outcome: RegionOutcome
     public let colors: [TextColorSpan]?
-    public init(source: String?, translation: String?, outcome: RegionOutcome? = nil, colors: [TextColorSpan]? = nil) {
+    public let coveredRegionIDs: [String]?
+    public let kind: TranslationUnit.Kind?
+    public init(source: String?, translation: String?, outcome: RegionOutcome? = nil, colors: [TextColorSpan]? = nil,
+                coveredRegionIDs: [String]? = nil, kind: TranslationUnit.Kind? = nil) {
         self.source = source; self.translation = translation
         self.outcome = outcome ?? (translation == nil ? .unreadable : .translated)
         self.colors = colors
+        self.coveredRegionIDs = coveredRegionIDs
+        self.kind = kind
     }
-    private enum CodingKeys: String, CodingKey { case source, translation, outcome, colors }
+    private enum CodingKeys: String, CodingKey { case source, translation, outcome, colors, coveredRegionIDs, kind }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         source = try values.decodeIfPresent(String.self, forKey: .source)
         translation = try values.decodeIfPresent(String.self, forKey: .translation)
         outcome = try values.decodeIfPresent(RegionOutcome.self, forKey: .outcome) ?? (translation == nil ? .unreadable : .translated)
         colors = try values.decodeIfPresent([TextColorSpan].self, forKey: .colors)
+        coveredRegionIDs = try values.decodeIfPresent([String].self, forKey: .coveredRegionIDs)
+        kind = try values.decodeIfPresent(TranslationUnit.Kind.self, forKey: .kind)
+    }
+
+    public func placed(on unit: TranslationUnit) -> Self {
+        Self(source: unit.regions.count > 1 ? unit.source : source, translation: translation, outcome: outcome, colors: colors,
+             coveredRegionIDs: unit.regions.count > 1 ? unit.regionIDs : nil,
+             kind: unit.kind == .label ? nil : unit.kind)
+    }
+
+    public static func anchorIDs(in results: [String: Self]) -> [String: String] {
+        var anchors: [String: String] = [:]
+        for (id, result) in results {
+            anchors[id] = id
+            for member in result.coveredRegionIDs ?? [] { anchors[member] = id }
+        }
+        return anchors
     }
 }
 
@@ -104,19 +126,34 @@ public struct TranslationAttempt: Identifiable, Codable, Sendable {
     public let id: UUID
     public let configuration: EngineConfiguration
     public let order: Int
+    public let contextual: Bool?
     public var state: ProcessingState = .queued
     public var results: [String: RegionTranslation] = [:]
     public var error: String?
 
-    public init(configuration: EngineConfiguration, order: Int) {
-        id = UUID(); self.configuration = configuration; self.order = order
+    public init(configuration: EngineConfiguration, order: Int, contextual: Bool = true) {
+        id = UUID(); self.configuration = configuration; self.order = order; self.contextual = contextual
     }
 }
 
 @MainActor public protocol ScreenshotEngine {
     func recognize(_ session: ScreenshotSession) async throws -> [TextRegion]
+    func translationUnits(for session: ScreenshotSession) -> [TranslationUnit]
+    func translateUnits(_ units: [TranslationUnit], configuration: EngineConfiguration,
+                        emit: @MainActor (String, RegionTranslation) throws -> Void) async throws
     func translate(_ regions: [TextRegion], configuration: EngineConfiguration,
                    emit: @MainActor (String, RegionTranslation) throws -> Void) async throws
+}
+
+extension ScreenshotEngine {
+    public func translationUnits(for session: ScreenshotSession) -> [TranslationUnit] {
+        session.regions.map(TranslationUnit.init)
+    }
+
+    public func translateUnits(_ units: [TranslationUnit], configuration: EngineConfiguration,
+                               emit: @MainActor (String, RegionTranslation) throws -> Void) async throws {
+        try await translate(units.map(\.requestRegion), configuration: configuration, emit: emit)
+    }
 }
 
 public enum TranslationFailure: LocalizedError {

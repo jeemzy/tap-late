@@ -1,0 +1,76 @@
+import Testing
+import UIKit
+import TapLateCore
+@testable import TapLate
+
+@MainActor struct PackingLayoutTests {
+    private let white = TextInk(red: 255, green: 255, blue: 255)
+    private let red = TextInk(red: 220, green: 20, blue: 45)
+
+    private func region(_ id: String, _ text: String, _ frame: CGRect) -> TextRegion {
+        TextRegion(id: id, rawText: text, confidence: 1,
+                   rect: .init(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height),
+                   appearance: .init(background: white, foreground: red))
+    }
+
+    @Test func shippingPromptStaysInsideItsOutlineAndDoesNotCoverTheLabel() throws {
+        let prompt = region("prompt", "请选择发货渠道", CGRect(x: 229, y: 70, width: 95, height: 16))
+        let title = region("title", "Preferred shipping method", CGRect(x: 18, y: 70, width: 154, height: 17))
+        let sourcePill = CGRect(x: 221, y: 64, width: 113, height: 28)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = try #require(UIGraphicsImageRenderer(size: CGSize(width: 350, height: 220), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 350, height: 220))
+            UIColor.systemRed.setStroke()
+            let path = UIBezierPath(roundedRect: sourcePill, cornerRadius: 13)
+            path.lineWidth = 2
+            path.stroke()
+        }.cgImage)
+        let outline = try #require(ScreenshotInk.outline(image, around: prompt.frame, background: white, foreground: red))
+        let layout = TranslationOverlay(size: CGSize(width: 350, height: 220), regions: [title, prompt],
+                                        results: ["prompt": .init(source: prompt.rawText, translation: "Choose a shipping method")],
+                                        minimumFont: 13, appearance: { $0.appearance },
+                                        probes: .init(outline: { _, _ in outline }),
+                                        isClear: { ScreenshotInk.isClear(image, in: $0, background: $1) })
+        let rendered = try #require(layout.labels["prompt"])
+        #expect(rendered.stroke != nil)
+        #expect(rendered.frame.contains(rendered.textFrame))
+        #expect(!rendered.frame.intersects(title.frame))
+        #expect(rendered.text.string == "Choose a shipping method")
+        #expect(layout.height == 220)
+    }
+
+    @Test func longParagraphGrowsInsideItsCardAsOneBlock() throws {
+        let first = region("a", "若您未填写具体打包要求，仓库将视情况自动去除",
+                           CGRect(x: 35, y: 65, width: 242, height: 15))
+        let second = region("b", "鞋盒、衣物外盒、广告纸、赠品，以节省空间。",
+                            CGRect(x: 35, y: 84, width: 225, height: 15))
+        let footer = region("footer", "Order 123", CGRect(x: 25, y: 126, width: 90, height: 17))
+        let body = "The warehouse may remove shoe boxes, outer clothing boxes, flyers, gifts and removable batteries to save space. List any items you want to keep in the packing instructions. Missing items may be ineligible for compensation if they were not listed."
+        let layout = TranslationOverlay(size: CGSize(width: 330, height: 180), regions: [first, second, footer],
+                                        results: ["a": .init(source: first.rawText + second.rawText, translation: body,
+                                                             coveredRegionIDs: ["a", "b"], kind: .paragraph)],
+                                        minimumFont: 13, appearance: { $0.appearance },
+                                        probes: .init(stretchable: { _ in true }), isClear: { _, _ in true })
+        let rendered = try #require(layout.labels["a"])
+        #expect(rendered.text.string == body)
+        #expect(layout.labels["b"] == nil)
+        #expect(rendered.frame.minX == first.frame.minX)
+        #expect(rendered.frame.maxY <= layout.sourceFrame(footer).minY)
+        #expect(layout.sourceFrame(footer).minY > footer.frame.minY)
+        #expect(layout.masks.map(\.frame) == [first.frame, second.frame])
+        #expect(layout.slices.contains { $0.destination.height > $0.source.height })
+    }
+
+    @Test func protectsUnknownArtworkAndKeepsTheOriginalHitArea() {
+        let item = region("a", "提交打包", CGRect(x: 240, y: 62, width: 45, height: 13))
+        let layout = TranslationOverlay(size: CGSize(width: 300, height: 130), regions: [item],
+                                        results: ["a": .init(source: item.rawText, translation: "Submit packing request")],
+                                        minimumFont: 13, appearance: { $0.appearance }, isClear: { _, _ in false })
+        #expect(layout.labels.isEmpty)
+        #expect(layout.masks.isEmpty)
+        #expect(layout.sourceFrame(item) == item.frame)
+        #expect(layout.height == 130)
+    }
+}

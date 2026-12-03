@@ -46,7 +46,19 @@ struct FloatingWindowReadiness {
     @ObservationIgnored private var processing: Task<Void, Never>?
     @ObservationIgnored private var pendingNearbyFrame: SampledLiveFrame?
     @ObservationIgnored private var sequence = LiveFrameSequence()
-    @ObservationIgnored private var cache: [String: RegionTranslation] = [:]
+    private struct TranslationKey: Hashable {
+        let source: String
+        let kind: TranslationUnit.Kind
+        let style: TextAppearance?
+
+        init(_ unit: TranslationUnit) {
+            source = unit.source
+            kind = unit.kind
+            style = unit.requestRegion.appearance
+        }
+    }
+
+    @ObservationIgnored private var cache: [TranslationKey: RegionTranslation] = [:]
     @ObservationIgnored private var movingScope = false
     @ObservationIgnored private var area: NearbyArea?
     @ObservationIgnored private var lastScreen: CGSize?
@@ -329,12 +341,16 @@ struct FloatingWindowReadiness {
 
     private func translate(_ image: CGImage, _ regions: [TextRegion], ticket: Int, session: UUID, progressive: Bool) async throws {
         var results: [String: RegionTranslation] = [:]
-        let groups = Dictionary(grouping: regions, by: \.rawText)
-        var missing: [TextRegion] = []
-        for region in regions where groups[region.rawText]?.first?.id == region.id {
-            if let result = cache[region.rawText] {
-                for match in groups[region.rawText] ?? [] { results[match.id] = result }
-            } else { missing.append(region) }
+        let units = TranslationUnit.grouped(regions, width: Double(image.width), height: Double(image.height),
+                                            includesStatusBar: !movingScope || area?.crop.minY == 0)
+        let groups = Dictionary(grouping: units, by: TranslationKey.init)
+        var missing: [TranslationUnit] = []
+        for unit in units {
+            let key = TranslationKey(unit)
+            guard groups[key]?.first?.id == unit.id else { continue }
+            if let result = cache[key] {
+                for match in groups[key] ?? [] { results[match.id] = result.placed(on: match) }
+            } else { missing.append(unit) }
         }
         guard !missing.isEmpty else {
             _ = present(image, regions, results)
@@ -342,13 +358,13 @@ struct FloatingWindowReadiness {
         }
         if progressive && !results.isEmpty { guard present(image, regions, results) else { return } }
         var lastPaint = -Double.infinity
-        let sources = Dictionary(uniqueKeysWithValues: missing.map { ($0.id, $0.rawText) })
-        try await AppleTranslationEngine.translate(missing, preference: preference) { id, result in
+        let sources = Dictionary(uniqueKeysWithValues: missing.map { ($0.id, TranslationKey($0)) })
+        try await AppleTranslationEngine.translateUnits(missing, preference: preference) { id, result in
             try Task.checkCancellation()
-            guard self.sessionID == session, self.sequence.accepts(ticket), let text = sources[id] else { throw CancellationError() }
+            guard self.sessionID == session, self.sequence.accepts(ticket), let key = sources[id] else { throw CancellationError() }
             if self.cache.count >= 512 { self.cache.removeAll(keepingCapacity: true) }
-            self.cache[text] = result
-            for match in groups[text] ?? [] { results[match.id] = result }
+            self.cache[key] = result
+            for match in groups[key] ?? [] { results[match.id] = result.placed(on: match) }
             let now = ProcessInfo.processInfo.systemUptime
             if progressive && now - lastPaint >= 0.2 {
                 guard self.present(image, regions, results) else { throw CancellationError() }

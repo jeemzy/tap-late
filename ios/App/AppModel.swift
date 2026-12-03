@@ -176,8 +176,8 @@ import UIKit
         guard isPreview, !ProcessInfo.processInfo.arguments.contains("--stitch-review"),
               let coordinator, coordinator.sessions.isEmpty else { return }
         do {
-            let image = PreviewEngine.freightDirection.map { PreviewEngine.freightImage(horizontal: $0) }
-                ?? PreviewEngine.image()
+            let image = PackingPreview.enabled ? PackingPreview.image()
+                : PreviewEngine.freightDirection.map { PreviewEngine.freightImage(horizontal: $0) } ?? PreviewEngine.image()
             let id = try coordinator.capture(image)
             if ProcessInfo.processInfo.arguments.contains("--missing-original"), let repository {
                 try FileManager.default.removeItem(at: repository.imageURL(id))

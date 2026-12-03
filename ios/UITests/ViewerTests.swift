@@ -93,6 +93,35 @@ import UIKit
         XCTAssertEqual(app.buttons["toggle-original"].label, "Show translations")
     }
 
+    func testPackingFormKeepsControlsAndParagraphsTogether() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--packing-form"]
+        app.launch()
+        let warning = app.buttons["region-warning"]
+        let finished = expectation(for: NSPredicate(format: "label CONTAINS %@", "If you leave the packing instructions"), evaluatedWith: warning)
+        wait(for: [finished], timeout: 20)
+        let choose = app.buttons["region-choose"]
+        XCTAssertTrue(choose.label.contains("Choose a shipping method"))
+        XCTAssertGreaterThan(choose.frame.minX, app.buttons["region-method"].frame.maxX)
+        XCTAssertLessThan(abs(choose.frame.midY - app.buttons["region-method"].frame.midY), 25)
+        XCTAssertFalse(app.buttons["region-warning-2"].isHittable)
+        let duration = app.buttons["region-duration"]
+        XCTAssertTrue(duration.label.contains("2–5 working hours"))
+        warning.tap()
+        XCTAssertTrue(app.staticTexts["detail-translation"].label.contains("Missing items"))
+        app.buttons["close-details"].tap()
+        let translated = XCTAttachment(screenshot: app.screenshot())
+        translated.name = "packing-form-translated"
+        translated.lifetime = .keepAlways
+        add(translated)
+        app.buttons["toggle-original"].tap()
+        XCTAssertTrue(app.buttons["region-warning-2"].exists)
+        let original = XCTAttachment(screenshot: app.screenshot())
+        original.name = "packing-form-original"
+        original.lifetime = .keepAlways
+        add(original)
+    }
+
     func testRegisteredURLTranslatesAndReplacesTheOpenViewer() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--warm-link"]

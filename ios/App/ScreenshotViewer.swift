@@ -74,7 +74,7 @@ struct ScreenshotViewer: View {
             }
             .overlay(alignment: .bottom) {
                 if let selected, let session {
-                    DetailsIsland(model: model, session: session, region: selected, result: session.displayedResults[selected.id],
+                    DetailsIsland(model: model, session: session, region: selected, result: session.result(for: selected.id),
                                   maximumHeight: max(140, geometry.size.height * 0.36), onClose: { selectedID = nil })
                         .id(selected.id)
                         .padding(.horizontal, 6).padding(.bottom, 6)
@@ -176,7 +176,7 @@ private struct DetailsIsland: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 let source = session.source(for: region)
-                let amounts = PriceAmount.candidates(in: source)
+                let amounts = result?.kind == .paragraph || result?.kind == .processingTime ? [] : PriceAmount.candidates(in: source)
                 if !amounts.isEmpty, let coordinator = model.coordinator, let rates = model.rates {
                     CurrencyDetails(amounts: amounts, choices: session.currencyChoices[region.id]?.currencies ?? [:],
                                     rates: rates, source: source, translation: translationText,

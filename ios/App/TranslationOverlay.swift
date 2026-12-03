@@ -5,22 +5,32 @@ extension TextRegion {
     var frame: CGRect { CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height) }
 }
 
-/// The source rectangles remain the identity and erasure masks. Only the presentation moves.
+/// The source rectangles always identify the same OCR Regions. Presentation can grow a verified surface.
 @MainActor struct TranslationOverlay {
-    struct Label {
+    struct Mask {
         let frame: CGRect
-        let erase: CGRect
-        let text: NSAttributedString
-        let appearance: TextAppearance
-        let padding: CGFloat
-
-        var textFrame: CGRect { frame.insetBy(dx: padding, dy: padding) }
+        let color: TextInk
     }
 
-    struct Band {
-        let after: CGFloat
-        let height: CGFloat
-        let end: CGFloat
+    struct Outline {
+        let frame: CGRect
+        let stroke: TextInk
+    }
+
+    struct Artwork {
+        let regionID: String
+        let source: CGRect
+        let destination: CGRect
+    }
+
+    struct Label {
+        let frame: CGRect
+        let textFrame: CGRect
+        let text: NSAttributedString
+        let appearance: TextAppearance
+        let radius: CGFloat
+        let stroke: TextInk?
+        let detailsOnly: Bool
     }
 
     struct Slice {
@@ -28,190 +38,394 @@ extension TextRegion {
         let destination: CGRect
     }
 
+    struct Probes {
+        var outline: (CGRect, TextAppearance) -> Outline? = { _, _ in nil }
+        var mark: (CGRect, TextInk) -> CGRect? = { _, _ in nil }
+        var stretchable: (CGRect) -> Bool = { _ in false }
+    }
+
+    private struct Expansion {
+        let after: CGFloat
+        let height: CGFloat
+        let strip: CGRect
+    }
+
     let size: CGSize
     private(set) var labels: [String: Label] = [:]
-    private(set) var bands: [Band] = []
+    private(set) var masks: [Mask] = []
+    private(set) var artwork: [Artwork] = []
     private(set) var slices: [Slice] = []
-    private var readingGroups: [ReadingGroup] = []
-    var height: CGFloat { size.height + (bands.last.map { $0.end - $0.after } ?? 0) }
+    private var expansions: [Expansion] = []
+    private var focus: [(frame: CGRect, count: Int)] = []
+    var height: CGFloat { size.height + added }
+    private var added: CGFloat { expansions.reduce(0) { $0 + $1.height } }
 
     init(size: CGSize, regions: [TextRegion], results: [String: RegionTranslation], minimumFont: CGFloat,
-         appearance: (TextRegion) -> TextAppearance?, isClear: (CGRect, TextInk) -> Bool) {
+         pictureInPicture: Bool = false, appearance: (TextRegion) -> TextAppearance?,
+         probes: Probes = Probes(), isClear: (CGRect, TextInk) -> Bool) {
         self.size = size
-        let reference = UIFont.systemFont(ofSize: 20, weight: .medium)
+        let bounds = CGRect(origin: .zero, size: size)
+        let anchors = RegionTranslation.anchorIDs(in: results)
+        let members = Dictionary(grouping: regions) { anchors[$0.id] ?? $0.id }
         let rows = Self.rows(regions)
-        var added: CGFloat = 0
-        for (index, row) in rows.enumerated() {
-            let previousEnd = index > 0 ? rows[index - 1].maxY : 0
-            let nextStart = index + 1 < rows.count ? rows[index + 1].minY : size.height
-            let margin = min(12, max(2, size.width * 0.025))
-            let inputs = row.regions.enumerated().compactMap { position, region -> Input? in
-                guard let result = results[region.id], let translated = result.translation,
-                      !translated.isEmpty, translated != region.rawText else { return nil }
-                let style = appearance(region) ?? TextAppearance(background: .init(red: 255, green: 255, blue: 255),
-                                                                 foreground: .init(red: 0, green: 0, blue: 0))
-                let fontSize = max(minimumFont, 20 * max(1, region.frame.height - 2) / reference.lineHeight * 0.93)
-                let text = OverlayTextLabel.text(result, font: .systemFont(ofSize: fontSize, weight: .medium),
-                                                 foreground: style.foreground)
-                return Input(position: position, region: region, text: text, style: style)
+        let margin = max(3, size.width * 0.027)
+
+        for row in rows {
+            let inputs = row.compactMap { region -> Input? in
+                guard let result = results[region.id], let translated = result.translation, !translated.isEmpty,
+                      translated != region.rawText, result.kind != .verbatim else { return nil }
+                return Input(region: region, members: members[region.id] ?? [region], result: result,
+                             style: appearance(region) ?? Self.blackOnWhite, minimumFont: minimumFont)
             }
             guard !inputs.isEmpty else { continue }
-            let candidates = inputs.map { input -> CGRect? in
-                let source = input.region.frame
-                let leftNeighbor = input.position > 0 ? row.regions[input.position - 1].frame : nil
-                let rightNeighbor = input.position + 1 < row.regions.count ? row.regions[input.position + 1].frame : nil
-                // Keep some of the gap between controls, even when both labels need it.
-                let left = leftNeighbor.map { ($0.maxX + source.minX) / 2 + 1 } ?? min(source.minX, margin)
-                let right = rightNeighbor.map { (source.maxX + $0.minX) / 2 - 1 } ?? max(source.maxX, size.width - margin)
-                guard left < right, left <= source.minX, right >= source.maxX else { return nil }
-                let width = min(right - left, max(source.width, input.text.singleLineWidth + 2))
-                let centered = source.midX - width / 2
-                let anchored = [centered, source.minX, source.maxX - width].map { min(max($0, left), right - width) }
-                let height = max(source.height, input.text.wrappedHeight(at: width))
-                let verticalClearance = min(max(0, nextStart - source.maxY), source.height * 2)
-                let upper = max(source.minY - min(max(0, source.minY - previousEnd), 2), 0)
-                for y in [source.minY, upper] where height <= source.maxY + verticalClearance - y {
-                    for x in anchored {
-                        let box = CGRect(x: x, y: y, width: width, height: height)
-                        let surroundings = [
-                            CGRect(x: box.minX, y: box.minY, width: max(0, source.minX - box.minX), height: box.height),
-                            CGRect(x: source.maxX, y: box.minY, width: max(0, box.maxX - source.maxX), height: box.height),
-                            CGRect(x: source.minX, y: box.minY, width: source.width, height: max(0, source.minY - box.minY)),
-                            CGRect(x: source.minX, y: source.maxY, width: source.width, height: max(0, box.maxY - source.maxY))
-                        ]
-                        if surroundings.allSatisfy({ $0.isEmpty || isClear($0, input.style.background) }) { return box }
-                    }
-                }
-                return nil
-            }
 
-            func place(_ input: Input, _ frame: CGRect, padding: CGFloat = 0) {
-                labels[input.region.id] = Label(frame: frame, erase: input.region.frame.offsetBy(dx: 0, dy: added),
-                                                text: input.text, appearance: input.style, padding: padding)
-            }
-            func recordGroup(reflowed: Bool) {
-                guard let first = inputs.first else { return }
-                let boxes = inputs.compactMap { labels[$0.region.id]?.frame }
-                guard let start = boxes.map(\.minY).min(), let end = boxes.map(\.maxY).max() else { return }
-                let left = first.region.frame.minX
-                let typicalHeight = max(first.region.frame.height, minimumFont)
-                if inputs.count == 1, var previous = readingGroups.last, previous.vertical,
-                   abs(previous.left - left) <= typicalHeight,
-                   row.minY - previous.sourceEnd <= typicalHeight * 2.8 {
-                    previous.end = max(previous.end, end)
-                    previous.count += 1
-                    previous.sourceEnd = row.maxY
-                    previous.expanded = previous.expanded || reflowed
-                    readingGroups[readingGroups.count - 1] = previous
-                } else {
-                    readingGroups.append(ReadingGroup(start: start, end: end, count: inputs.count, left: left,
-                                                      sourceEnd: row.maxY, expanded: reflowed, vertical: inputs.count == 1))
-                }
-            }
-
-            if candidates.allSatisfy({ $0 != nil }) {
-                for (input, frame) in zip(inputs, candidates) {
-                    if let frame { place(input, frame.offsetBy(dx: 0, dy: added)) }
-                }
-                recordGroup(reflowed: false)
+            if inputs.count >= 3, inputs.allSatisfy({ $0.members.count == 1 }),
+               placeSelector(inputs, row: row, regions: regions, margin: margin, pictureInPicture: pictureInPicture,
+                             probes: probes, isClear: isClear) {
                 continue
             }
-
-            // Keep the original row's controls, prices and icons. Insert a reading row
-            // under it and pack full translations left to right, then top to bottom.
-            let after = min(size.height, ceil(row.maxY))
-            let gap = max(4, minimumFont * 0.38)
-            let start = after + added + gap
-            var y = start
-            var x = margin
-            var lineHeight: CGFloat = 0
             for input in inputs {
-                let width = min(size.width - 2 * margin, max(input.region.frame.width, input.text.singleLineWidth + 2 * gap))
-                if x > margin, x + width > size.width - margin {
-                    y += lineHeight + gap
-                    x = margin
-                    lineHeight = 0
-                }
-                let height = input.text.wrappedHeight(at: width - 2 * gap) + gap * 2
-                place(input, CGRect(x: x, y: y, width: width, height: height), padding: gap)
-                lineHeight = max(lineHeight, height)
-                x += width + gap
-            }
-            let end = ceil(y + lineHeight + gap)
-            bands.append(Band(after: after, height: end - after - added, end: end))
-            recordGroup(reflowed: true)
-            added = end - after
-        }
+                let box = input.source
+                let region = input.region
+                let ids = Set(input.members.map(\.id))
+                let other = regions.filter { !ids.contains($0.id) }
+                let rowPeers = row.filter { !ids.contains($0.id) }
+                let left = rowPeers.filter { $0.frame.midX < box.midX }.map(\.frame.maxX).max() ?? min(box.minX, margin)
+                let right = rowPeers.filter { $0.frame.midX > box.midX }.map(\.frame.minX).min() ?? max(box.maxX, size.width - margin)
+                let leftLimit = min(box.minX, left + 2)
+                let rightLimit = max(box.maxX, right - 2)
+                let nextTop = other.filter { $0.frame.minY >= box.maxY - 0.5 && $0.frame.maxX > leftLimit && $0.frame.minX < rightLimit }
+                    .map(\.frame.minY).min() ?? size.height
+                let outline = input.members.count == 1 ? probes.outline(box, input.style) : nil
+                let align: NSTextAlignment = input.result.kind == .processingTime || outline != nil ? .center
+                    : (box.minX > size.width * 0.53 && !rowPeers.isEmpty ? .right : .left)
 
-        var sourceY: CGFloat = 0
-        var shift: CGFloat = 0
-        for band in bands {
-            addSlice(from: sourceY, to: band.after, shift: shift)
-            sourceY = band.after
-            shift += band.height
+                if let outline, placeOutlined(input, outline: outline, left: leftLimit, right: rightLimit,
+                                              nextTop: nextTop, bounds: bounds, other: other, clear: isClear) {
+                    continue
+                }
+                if let inline = inlineFrame(input, left: leftLimit, right: rightLimit, nextTop: nextTop,
+                                            alignment: align, other: other, bounds: bounds, clear: isClear) {
+                    addLabel(input, frame: inline.0, text: inline.1)
+                    continue
+                }
+
+                // Only prose may add height by repeating a strip inside its own card.
+                if input.result.kind == .paragraph, !pictureInPicture,
+                   let strip = seam(after: box.maxY, before: nextTop, regions: other, probes: probes) {
+                    let width = min(box.maxX - box.minX, bounds.maxX - box.minX)
+                    let text = input.text(at: input.minimumFont, alignment: .left)
+                    let height = text.wrappedHeight(at: width)
+                    let needed = ceil(max(0, box.minY + height + input.minimumFont * 0.35 - strip.midY))
+                    let intro = CGRect(x: box.minX, y: box.minY, width: width,
+                                       height: max(box.height, strip.midY - box.minY))
+                    if needed > 0, fits(intro, around: box, peers: other, color: input.style.background, clear: isClear) {
+                        let shift = offset(at: box.minY)
+                        expand(at: strip, amount: needed)
+                        erase(input)
+                        let frame = CGRect(x: box.minX, y: box.minY + shift, width: width, height: height)
+                        labels[region.id] = Label(frame: frame, textFrame: frame, text: text, appearance: input.style,
+                                                  radius: 0, stroke: nil, detailsOnly: false)
+                        continue
+                    }
+                }
+                if !pictureInPicture { addDetailsMarker(input, right: rightLimit, bounds: bounds, peers: other, clear: isClear) }
+            }
         }
-        addSlice(from: sourceY, to: size.height, shift: shift)
+        buildSlices()
     }
 
     func sourceFrame(_ region: TextRegion) -> CGRect {
-        let start = region.frame.minY
-        let shift = bands.last(where: { $0.after <= start }).map { $0.end - $0.after } ?? 0
-        return region.frame.offsetBy(dx: 0, dy: shift)
+        region.frame.offsetBy(dx: 0, dy: offset(at: region.frame.minY))
     }
 
     func focusOffset(viewportHeight: CGFloat) -> CGFloat {
-        guard let group = readingGroups.filter(\.expanded).max(by: { $0.count < $1.count }) else { return 0 }
-        return max(0, min(group.start, group.end - viewportHeight + 4))
+        guard let group = focus.max(by: { $0.count < $1.count }) else { return 0 }
+        return max(0, min(group.frame.minY, group.frame.maxY - viewportHeight + 3))
     }
 
-    private mutating func addSlice(from top: CGFloat, to bottom: CGFloat, shift: CGFloat) {
-        guard top < bottom else { return }
-        let source = CGRect(x: 0, y: top, width: size.width, height: bottom - top)
-        slices.append(Slice(source: source, destination: source.offsetBy(dx: 0, dy: shift)))
-    }
-
-    private struct ReadingGroup {
-        let start: CGFloat
-        var end: CGFloat
-        var count: Int
-        let left: CGFloat
-        var sourceEnd: CGFloat
-        var expanded: Bool
-        let vertical: Bool
-    }
-
-    private struct Input {
-        let position: Int
-        let region: TextRegion
-        let text: NSAttributedString
-        let style: TextAppearance
-    }
-
-    private struct Row {
-        var regions: [TextRegion]
-        var minY: CGFloat
-        var maxY: CGFloat
-    }
-
-    private static func rows(_ regions: [TextRegion]) -> [Row] {
-        let ordered = regions.sorted { ($0.frame.midY, $0.frame.minX, $0.id) < ($1.frame.midY, $1.frame.minX, $1.id) }
-        var rows: [Row] = []
-        for region in ordered {
-            let frame = region.frame
-            if var row = rows.last, let first = row.regions.first,
-               abs(first.frame.midY - frame.midY) <= min(first.frame.height, frame.height) * 0.52 {
-                row.regions.append(region)
-                row.minY = min(row.minY, frame.minY)
-                row.maxY = max(row.maxY, frame.maxY)
-                rows[rows.count - 1] = row
-            } else {
-                rows.append(Row(regions: [region], minY: frame.minY, maxY: frame.maxY))
+    private func inlineFrame(_ input: Input, left: CGFloat, right: CGFloat, nextTop: CGFloat,
+                             alignment: NSTextAlignment, other: [TextRegion], bounds: CGRect,
+                             clear: (CGRect, TextInk) -> Bool) -> (CGRect, NSAttributedString)? {
+        let source = input.source
+        let prose = input.result.kind == .paragraph || input.result.kind == .processingTime
+        for font in input.sizes {
+            let text = input.text(at: font, alignment: alignment)
+            let desired = prose ? source.width : max(source.width, text.singleLineWidth + 2)
+            let wide = min(right - left, desired)
+            let widths = [wide, max(source.width, (wide + source.width) / 2), source.width]
+            for width in widths where width > 1 {
+                let origin = alignment == .right ? source.maxX - width
+                    : (alignment == .center ? source.midX - width / 2 : source.minX)
+                let x = min(max(origin, left), right - width)
+                let height = max(source.height, text.wrappedHeight(at: width))
+                let rise = height - source.height
+                guard prose || rise <= font * 1.7, source.minY + height <= min(bounds.maxY, max(source.maxY, nextTop - 1)) + 0.001 else { continue }
+                let candidate = CGRect(x: x, y: source.minY, width: width, height: height)
+                if fits(candidate, around: source, peers: other, color: input.style.background, clear: clear) {
+                    return (candidate, text)
+                }
             }
         }
-        for index in rows.indices {
-            rows[index].regions.sort { ($0.frame.minX, $0.id) < ($1.frame.minX, $1.id) }
+        return nil
+    }
+
+    private mutating func placeOutlined(_ input: Input, outline: Outline, left: CGFloat, right: CGFloat, nextTop: CGFloat,
+                                        bounds: CGRect, other: [TextRegion], clear: (CGRect, TextInk) -> Bool) -> Bool {
+        let source = input.source
+        // Discard implausible detections instead of covering neighboring controls.
+        guard outline.frame.contains(source), outline.frame.width < size.width * 0.65,
+              outline.frame.height < source.height * 2.7 else { return false }
+        let pad = max(3, input.minimumFont * 0.22)
+        let original = outline.frame.insetBy(dx: -1, dy: -1).intersection(bounds)
+        let trailing = source.midX >= size.width / 2
+        for font in input.sizes {
+            let text = input.text(at: font, alignment: .center)
+            let maxWidth = min(right, bounds.maxX) - max(left, bounds.minX)
+            let widths = [outline.frame.width, min(maxWidth, max(outline.frame.width, text.singleLineWidth + pad * 2))]
+            for width in widths where width >= outline.frame.width - 0.001 && width > pad * 2 {
+                let height = max(outline.frame.height, text.wrappedHeight(at: width - pad * 2) + pad * 2)
+                guard height <= outline.frame.height + source.height * 1.25 else { continue }
+                let x = trailing ? outline.frame.maxX - width : outline.frame.minX
+                let frame = CGRect(x: x, y: outline.frame.midY - height / 2, width: width, height: height)
+                guard bounds.contains(frame), frame.maxY < max(nextTop, outline.frame.maxY + 1),
+                      fits(frame, around: original, peers: other, color: input.style.background, clear: clear) else { continue }
+                masks.append(.init(frame: original.offsetBy(dx: 0, dy: offset(at: source.minY)), color: input.style.background))
+                addLabel(input, frame: frame, text: text, padding: pad, radius: height * 0.34, stroke: outline.stroke)
+                return true
+            }
         }
-        return rows
+        return false
+    }
+
+    private mutating func placeSelector(_ inputs: [Input], row: [TextRegion], regions: [TextRegion],
+                                        margin: CGFloat, pictureInPicture: Bool, probes: Probes,
+                                        isClear: (CGRect, TextInk) -> Bool) -> Bool {
+        let memberIDs = Set(inputs.map(\.region.id))
+        let peers = regions.filter { !memberIDs.contains($0.id) }
+        let scale = inputs.map(\.source.height).max() ?? 1
+        let source = inputs.reduce(CGRect.null) { $0.union($1.source) }
+        guard source.width >= size.width * 0.42, inputs.allSatisfy({ $0.source.height > 0 && $0.source.height <= scale }),
+              !row.contains(where: { !memberIDs.contains($0.id) && $0.frame.intersects(source) }) else { return false }
+        let leftEdge = row.filter { !memberIDs.contains($0.id) && $0.frame.maxX <= source.minX }.map(\.frame.maxX).max() ?? 0
+        let rightEdge = row.filter { !memberIDs.contains($0.id) && $0.frame.minX >= source.maxX }.map(\.frame.minX).min() ?? size.width
+        let available = rightEdge - leftEdge - 2 * margin
+        guard available > inputs[0].minimumFont * 8 else { return false }
+        let background = inputs.map(\.style.background).max { a, b in
+            inputs.filter { $0.style.background == a }.count < inputs.filter { $0.style.background == b }.count
+        } ?? Self.blackOnWhite.background
+        let icons = inputs.enumerated().map { index, input -> CGRect? in
+            let box = input.source
+            let previous = index > 0 ? inputs[index - 1].source.maxX : leftEdge
+            let start = max(previous + 1, box.minX - scale * 2.6)
+            let height = min(scale * 2, size.height - max(0, box.midY - scale))
+            let left = CGRect(x: start, y: max(0, box.midY - scale), width: box.minX - start - 1, height: height)
+            let above = CGRect(x: box.midX - scale, y: max(0, box.minY - scale * 2.3),
+                               width: 2 * scale, height: min(box.minY, scale * 2.3) - 1)
+            for area in [left, above] where area.width >= 5 && area.height >= 5 &&
+                !regions.contains(where: { $0.frame.intersects(area) }) {
+                if let icon = probes.mark(area, background) { return icon.insetBy(dx: -1, dy: -1) }
+            }
+            return nil
+        }
+        let dense = inputs.count >= 4
+        guard dense || icons.allSatisfy({ $0 != nil }) else { return false }
+        // Keep a clear in-place row when its labels already fit. Rebuild only a verified selector.
+        if icons.allSatisfy({ $0 == nil }) && inputs.allSatisfy({ $0.text(at: $0.minimumFont, alignment: .center).singleLineWidth <= $0.source.width }) {
+            return false
+        }
+        let groupBounds = icons.compactMap { $0 }.reduce(source) { $0.union($1) }
+        let original = groupBounds.insetBy(dx: -scale * 0.30, dy: -scale * 0.26)
+            .intersection(CGRect(origin: .zero, size: size))
+        let knownInk = inputs.map { $0.source.insetBy(dx: -scale * 0.24, dy: -scale * 0.2) } + icons.compactMap { $0 }
+        guard !peers.contains(where: { $0.frame.intersects(original) }),
+              Self.subtract(knownInk, from: original).allSatisfy({ isClear($0, background) }) else { return false }
+
+        let minimum = inputs.map(\.minimumFont).max() ?? scale
+        let spacing = max(3, minimum * 0.33)
+        let iconSide = icons.contains { $0 != nil } ? minimum * 1.20 : 0
+        let texts = inputs.map { $0.text(at: minimum, alignment: .center) }
+        let maxColumns = min(inputs.count, max(2, Int(available / (minimum * 4.5))))
+        let columns = (2...maxColumns).reversed().first { cols in
+            let width = (available - CGFloat(cols - 1) * spacing) / CGFloat(cols) - 2 * spacing - iconSide
+            return width > minimum * 3 && texts.allSatisfy { $0.wrappedHeight(at: width) <= minimum * 2.65 + 2 }
+        } ?? 2
+        let cellWidth = (available - CGFloat(columns - 1) * spacing) / CGFloat(columns)
+        let textWidth = cellWidth - 2 * spacing - iconSide
+        guard textWidth > minimum * 3 else { return false }
+        let cellHeight = ceil(max(iconSide, texts.map { $0.wrappedHeight(at: textWidth) }.max() ?? minimum) + 2 * spacing)
+        let count = (inputs.count + columns - 1) / columns
+        let totalHeight = CGFloat(count) * cellHeight + CGFloat(count - 1) * spacing + 2 * spacing
+        let top = original.minY
+        let next = peers.filter { $0.frame.minY >= original.maxY - 1 && $0.frame.maxX > leftEdge && $0.frame.minX < rightEdge }
+            .map(\.frame.minY).min() ?? size.height
+        let target = CGRect(x: leftEdge + margin, y: top, width: available, height: totalHeight)
+        let addedHeight: CGFloat
+        var strip: CGRect?
+        if target.maxY > next - 1 {
+            strip = seam(after: original.maxY, before: next, regions: peers, probes: probes)
+            guard let strip else { return false }
+            addedHeight = ceil(target.maxY - strip.midY + spacing)
+        } else {
+            addedHeight = 0
+        }
+        let sourcePart = CGRect(x: target.minX, y: top, width: target.width,
+                                height: max(1, min(target.maxY, strip?.midY ?? target.maxY) - top))
+        guard fits(sourcePart, around: original, peers: peers, color: background, clear: isClear) else { return false }
+        let shift = offset(at: top)
+        if let strip { expand(at: strip, amount: addedHeight) }
+        masks.append(Mask(frame: original.offsetBy(dx: 0, dy: shift), color: background))
+        masks.append(Mask(frame: target.offsetBy(dx: 0, dy: shift), color: background))
+        for (index, input) in inputs.enumerated() {
+            let x = target.minX + CGFloat(index % columns) * (cellWidth + spacing)
+            let y = top + shift + spacing + CGFloat(index / columns) * (cellHeight + spacing)
+            let frame = CGRect(x: x, y: y, width: cellWidth, height: cellHeight)
+            if let icon = icons[index] {
+                let scale = min((iconSide - 3) / icon.width, (iconSide - 3) / icon.height)
+                let iconSize = CGSize(width: icon.width * scale, height: icon.height * scale)
+                artwork.append(Artwork(regionID: input.region.id, source: icon, destination: CGRect(x: frame.minX + spacing, y: frame.midY - iconSize.height / 2,
+                                                                          width: iconSize.width, height: iconSize.height)))
+            }
+            let textFrame = CGRect(x: x + spacing + iconSide, y: y + spacing, width: textWidth, height: cellHeight - 2 * spacing)
+            labels[input.region.id] = Label(frame: frame, textFrame: textFrame, text: texts[index], appearance: input.style,
+                                             radius: spacing, stroke: nil, detailsOnly: false)
+        }
+        if pictureInPicture { focus.append((target.offsetBy(dx: 0, dy: shift), inputs.count)) }
+        return true
+    }
+
+    private mutating func addDetailsMarker(_ input: Input, right: CGFloat, bounds: CGRect, peers: [TextRegion],
+                                           clear: (CGRect, TextInk) -> Bool) {
+        let frame = input.source
+        let font = input.minimumFont
+        let mark = CGRect(x: frame.maxX + 3, y: frame.midY - font * 0.69, width: font * 2.1, height: font * 1.38)
+        guard mark.maxX <= right, bounds.contains(mark),
+              fits(mark, around: .null, peers: peers, color: Self.blackOnWhite.background, clear: clear) else { return }
+        let paint = mark.offsetBy(dx: 0, dy: offset(at: frame.minY))
+        let text = OverlayTextLabel.text(.init(source: nil, translation: "EN"), font: .systemFont(ofSize: font, weight: .semibold),
+                                         foreground: Self.blackOnWhite.foreground)
+        labels[input.region.id] = Label(frame: paint, textFrame: paint, text: text, appearance: Self.blackOnWhite,
+                                         radius: 3, stroke: .init(red: 150, green: 150, blue: 150), detailsOnly: true)
+    }
+
+    private mutating func addLabel(_ input: Input, frame: CGRect, text: NSAttributedString, padding: CGFloat = 0,
+                                   radius: CGFloat = 0, stroke: TextInk? = nil) {
+        erase(input)
+        let paint = frame.offsetBy(dx: 0, dy: offset(at: input.source.minY))
+        labels[input.region.id] = Label(frame: paint, textFrame: paint.insetBy(dx: padding, dy: padding), text: text,
+                                         appearance: input.style, radius: radius, stroke: stroke, detailsOnly: false)
+    }
+
+    private mutating func erase(_ input: Input) {
+        for region in input.members {
+            masks.append(Mask(frame: sourceFrame(region), color: region.appearance?.background ?? input.style.background))
+        }
+    }
+
+    private func seam(after bottom: CGFloat, before next: CGFloat, regions: [TextRegion], probes: Probes) -> CGRect? {
+        let start = max(2, Int(ceil(bottom + 2)))
+        let end = min(Int(size.height) - 2, Int(floor(next - 2)), start + max(14, Int(size.width * 0.095)))
+        guard end >= start else { return nil }
+        for y in stride(from: start, through: end, by: 2) {
+            let strip = CGRect(x: 0, y: y - 2, width: size.width, height: 4)
+            if !regions.contains(where: { $0.frame.intersects(strip) }), probes.stretchable(strip) {
+                return CGRect(x: 0, y: y, width: size.width, height: 1)
+            }
+        }
+        return nil
+    }
+
+    private mutating func expand(at strip: CGRect, amount: CGFloat) {
+        guard amount > 0 else { return }
+        let index = expansions.firstIndex(where: { $0.after == strip.minY })
+        if let index {
+            let previous = expansions[index]
+            expansions[index] = Expansion(after: previous.after, height: previous.height + amount, strip: previous.strip)
+        } else {
+            expansions.append(Expansion(after: strip.minY, height: amount, strip: strip))
+            expansions.sort { $0.after < $1.after }
+        }
+    }
+
+    private func offset(at y: CGFloat) -> CGFloat {
+        expansions.prefix { $0.after <= y }.reduce(0) { $0 + $1.height }
+    }
+
+    private mutating func buildSlices() {
+        var y: CGFloat = 0
+        var shift: CGFloat = 0
+        for expansion in expansions {
+            if y < expansion.after {
+                let rect = CGRect(x: 0, y: y, width: size.width, height: expansion.after - y)
+                slices.append(Slice(source: rect, destination: rect.offsetBy(dx: 0, dy: shift)))
+            }
+            let filler = CGRect(x: 0, y: expansion.after + shift, width: size.width, height: expansion.height)
+            slices.append(Slice(source: expansion.strip, destination: filler))
+            y = expansion.after
+            shift += expansion.height
+        }
+        if y < size.height {
+            let rect = CGRect(x: 0, y: y, width: size.width, height: size.height - y)
+            slices.append(Slice(source: rect, destination: rect.offsetBy(dx: 0, dy: shift)))
+        }
+    }
+
+    private func fits(_ frame: CGRect, around source: CGRect, peers: [TextRegion], color: TextInk,
+                      clear: (CGRect, TextInk) -> Bool) -> Bool {
+        guard !peers.contains(where: { !$0.frame.intersection(frame).isEmpty }) else { return false }
+        return Self.subtract([source], from: frame).allSatisfy { clear($0, color) }
+    }
+
+    private static func subtract(_ masks: [CGRect], from frame: CGRect) -> [CGRect] {
+        masks.reduce([frame]) { parts, mask in
+            parts.flatMap { part -> [CGRect] in
+                let intersect = part.intersection(mask)
+                guard !intersect.isEmpty else { return [part] }
+                return [
+                    CGRect(x: part.minX, y: part.minY, width: part.width, height: intersect.minY - part.minY),
+                    CGRect(x: part.minX, y: intersect.maxY, width: part.width, height: part.maxY - intersect.maxY),
+                    CGRect(x: part.minX, y: intersect.minY, width: intersect.minX - part.minX, height: intersect.height),
+                    CGRect(x: intersect.maxX, y: intersect.minY, width: part.maxX - intersect.maxX, height: intersect.height),
+                ].filter { $0.width >= 0.75 && $0.height >= 0.75 }
+            }
+        }
+    }
+
+    @MainActor private struct Input {
+        let region: TextRegion
+        let members: [TextRegion]
+        let result: RegionTranslation
+        let style: TextAppearance
+        let minimumFont: CGFloat
+
+        var source: CGRect { members.reduce(CGRect.null) { $0.union($1.frame) } }
+        var sizes: [CGFloat] {
+            let reference = UIFont.systemFont(ofSize: 20, weight: .medium)
+            let preferred = max(minimumFont, 20 * max(1, region.frame.height - 2) / reference.lineHeight * 0.93)
+            return preferred > minimumFont + 0.5 ? [preferred, minimumFont] : [minimumFont]
+        }
+
+        func text(at size: CGFloat, alignment: NSTextAlignment) -> NSAttributedString {
+            OverlayTextLabel.text(result, font: .systemFont(ofSize: size, weight: result.kind == .paragraph ? .regular : .medium),
+                                  foreground: style.foreground, background: style.background, alignment: alignment)
+        }
+    }
+
+    private static let blackOnWhite = TextAppearance(background: .init(red: 255, green: 255, blue: 255),
+                                                     foreground: .init(red: 25, green: 25, blue: 25))
+
+    private static func rows(_ regions: [TextRegion]) -> [[TextRegion]] {
+        let ordered = regions.sorted { ($0.frame.midY, $0.frame.minX, $0.id) < ($1.frame.midY, $1.frame.minX, $1.id) }
+        var rows: [[TextRegion]] = []
+        for region in ordered {
+            if let first = rows.last?.first,
+               abs(first.frame.midY - region.frame.midY) <= min(first.frame.height, region.frame.height) * 0.52 {
+                rows[rows.count - 1].append(region)
+            } else {
+                rows.append([region])
+            }
+        }
+        return rows.map { $0.sorted { ($0.frame.minX, $0.id) < ($1.frame.minX, $1.id) } }
     }
 }
 

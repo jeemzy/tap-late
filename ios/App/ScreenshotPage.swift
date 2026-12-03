@@ -25,6 +25,16 @@ import UIKit
         size = CGSize(width: width, height: top)
     }
 
+    func image(in rect: CGRect) -> UIImage? {
+        guard let index = tiles.firstIndex(where: { $0.frame.contains(rect) }),
+              let image = tileImage(index)?.cgImage else { return nil }
+        let tile = tiles[index].frame
+        let pixels = rect.offsetBy(dx: 0, dy: -tile.minY).applying(
+            CGAffineTransform(scaleX: CGFloat(image.width) / tile.width, y: CGFloat(image.height) / tile.height)
+        ).integral
+        return image.cropping(to: pixels).map { UIImage(cgImage: $0) }
+    }
+
     func tileImage(_ index: Int) -> UIImage? {
         let tile = tiles[index]
         return tile.image ?? tile.url.flatMap { UIImage(contentsOfFile: $0.path) }
@@ -65,8 +75,11 @@ import UIKit
                 if tile.frame.minY >= slice.source.maxY { break }
                 let rect = tile.frame.intersection(slice.source)
                 guard !rect.isEmpty else { continue }
+                let scaleY = slice.destination.height / slice.source.height
+                let destination = CGRect(x: rect.minX, y: slice.destination.minY + (rect.minY - slice.source.minY) * scaleY,
+                                         width: rect.width, height: rect.height * scaleY)
                 pieces.append(Piece(tile: index, source: rect.offsetBy(dx: 0, dy: -tile.frame.minY),
-                                    destination: rect.offsetBy(dx: 0, dy: slice.destination.minY - slice.source.minY)))
+                                    destination: destination))
             }
         }
     }
@@ -94,7 +107,8 @@ import UIKit
             let clip = UIView(frame: piece.destination)
             clip.clipsToBounds = true
             let pixels = UIImageView(image: image)
-            pixels.frame = CGRect(x: 0, y: -piece.source.minY, width: tile.width, height: tile.height)
+            let scaleY = piece.destination.height / piece.source.height
+            pixels.frame = CGRect(x: 0, y: -piece.source.minY * scaleY, width: tile.width, height: tile.height * scaleY)
             pixels.contentMode = .scaleToFill
             clip.addSubview(pixels)
             addSubview(clip)

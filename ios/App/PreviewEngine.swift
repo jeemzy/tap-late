@@ -56,7 +56,7 @@ import TapLateCore
                     appearance.background.uiColor.setFill()
                     UIBezierPath(roundedRect: box.insetBy(dx: -4, dy: -7), cornerRadius: 5).fill()
                 }
-                (region.rawText as NSString).draw(at: box.origin, withAttributes: [.font: UIFont.systemFont(ofSize: 13), .foregroundColor: color])
+                (region.rawText as NSString).draw(at: box.origin, withAttributes: [.font: UIFont.systemFont(ofSize: 11), .foregroundColor: color])
             }
             UIColor.systemOrange.setFill()
             UIBezierPath(ovalIn: CGRect(x: horizontal ? 82 : 123, y: horizontal ? 207 : 271, width: 9, height: 9)).fill()
@@ -69,6 +69,7 @@ import TapLateCore
     private static var pixelScale: Double { ProcessInfo.processInfo.arguments.contains("--large-image") ? 3 : 1 }
     private var recognizedIDs: [UUID] = []
     func recognize(_ session: ScreenshotSession) async throws -> [TextRegion] {
+        if PackingPreview.enabled { return PackingPreview.regions }
         if let direction = Self.freightDirection { return Self.freightRegions(horizontal: direction) }
         if !recognizedIDs.contains(session.id) { recognizedIDs.append(session.id) }
         let args = ProcessInfo.processInfo.arguments
@@ -81,6 +82,22 @@ import TapLateCore
                               rect: PixelRect(x: r.x * scale, y: r.y * scale, width: r.width * scale, height: r.height * scale))
         }
     }
+    func translationUnits(for session: ScreenshotSession) -> [TranslationUnit] {
+        PackingPreview.enabled ? TranslationUnit.grouped(session.regions, width: Double(session.width), height: Double(session.height))
+            : session.regions.map(TranslationUnit.init)
+    }
+
+    func translateUnits(_ units: [TranslationUnit], configuration: EngineConfiguration,
+                        emit: @MainActor (String, RegionTranslation) throws -> Void) async throws {
+        if PackingPreview.enabled {
+            for unit in units {
+                try emit(unit.id, RegionTranslation(source: unit.source, translation: PackingPreview.translation(unit)))
+            }
+        } else {
+            try await translate(units.map(\.requestRegion), configuration: configuration, emit: emit)
+        }
+    }
+
     func translate(_ regions: [TextRegion], configuration: EngineConfiguration,
                    emit: @MainActor (String, RegionTranslation) throws -> Void) async throws {
         if Self.freightDirection != nil {

@@ -42,6 +42,93 @@ struct ScreenshotInk {
         return distinct <= pixels.count / 400
     }
 
+    /// Finds a compact non-background mark using source coordinates.
+    static func mark(_ image: CGImage, in rect: CGRect, background: TextInk) -> CGRect? {
+        guard let raster = raster(image, in: rect, limit: 72) else { return nil }
+        var x0 = raster.width, y0 = raster.height, x1 = -1, y1 = -1, count = 0
+        for y in 0..<raster.height {
+            for x in 0..<raster.width where raster.ink(x, y).distanceSquared(to: background) > 42 * 42 {
+                x0 = min(x0, x); x1 = max(x1, x)
+                y0 = min(y0, y); y1 = max(y1, y)
+                count += 1
+            }
+        }
+        guard count >= max(5, raster.width * raster.height / 120),
+              x0 > 0, y0 > 0, x1 + 1 < raster.width, y1 + 1 < raster.height else { return nil }
+        let mark = raster.frame(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
+        guard mark.width >= 4, mark.height >= 4, (0.36...2.8).contains(mark.width / mark.height) else { return nil }
+        return mark
+    }
+
+    /// A compact pill has matching top and bottom colored strokes on either side of the ink.
+    static func outline(_ image: CGImage, around source: CGRect, background: TextInk,
+                        foreground: TextInk) -> TranslationOverlay.Outline? {
+        let area = source.insetBy(dx: -source.height * 0.86, dy: -source.height * 0.72).integral
+        guard let raster = raster(image, in: area, limit: 160) else { return nil }
+        let local = raster.local(source)
+        let x0 = max(0, Int(local.minX + local.width * 0.10))
+        let x1 = min(raster.width, Int(local.maxX - local.width * 0.10))
+        guard x1 - x0 >= 4 else { return nil }
+        func stroke(_ y: Int) -> TextInk? {
+            guard (0..<raster.height).contains(y) else { return nil }
+            let ink = (x0..<x1).map { raster.ink($0, y) }.filter {
+                $0.distanceSquared(to: background) > 35 * 35 && $0.isTint(towards: foreground, from: background)
+            }
+            return ink.count * 2 >= x1 - x0 ? ink.dropFirst(ink.count / 2).first : nil
+        }
+        let top = stride(from: min(raster.height - 1, Int(local.minY) - 1), through: 0, by: -1).first { stroke($0) != nil }
+        let bottom = (max(0, min(raster.height, Int(local.maxY.rounded(.up))))..<raster.height).first { stroke($0) != nil }
+        guard let top, let bottom, let edge = stroke(top), bottom - top >= Int(local.height) else { return nil }
+        let midpoint = (top + bottom) / 2
+        let band = max(top, midpoint - 2)...min(bottom, midpoint + 2)
+        func side(_ x: Int) -> Bool {
+            band.contains { raster.ink(x, $0).distanceSquared(to: edge) < 70 * 70 }
+        }
+        guard let left = (0..<max(0, Int(local.minX))).first(where: side),
+              let right = (min(raster.width, Int(local.maxX.rounded(.up)))..<raster.width).last(where: side),
+              left > 0, right < raster.width - 1 else { return nil }
+        return .init(frame: raster.frame(x: left, y: top, width: right - left + 1, height: bottom - top + 1), stroke: edge)
+    }
+
+    /// Repeating a vertically uniform strip preserves card rails and section backgrounds.
+    static func stretchable(_ image: CGImage, in rect: CGRect) -> Bool {
+        guard let raster = raster(image, in: rect, limit: 220), raster.height >= 3 else { return false }
+        for x in 0..<raster.width {
+            let first = raster.ink(x, 0)
+            for y in 1..<raster.height where first.distanceSquared(to: raster.ink(x, y)) > 22 * 22 { return false }
+        }
+        return true
+    }
+
+    private struct Raster {
+        let bytes: [UInt8]
+        let width: Int
+        let height: Int
+        let bounds: CGRect
+
+        func ink(_ x: Int, _ y: Int) -> TextInk {
+            let i = (y * width + x) * 4
+            return TextInk(red: bytes[i], green: bytes[i + 1], blue: bytes[i + 2])
+        }
+
+        func local(_ rect: CGRect) -> CGRect {
+            rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+                .applying(CGAffineTransform(scaleX: CGFloat(width) / bounds.width, y: CGFloat(height) / bounds.height))
+        }
+
+        func frame(x: Int, y: Int, width w: Int, height h: Int) -> CGRect {
+            CGRect(x: x, y: y, width: w, height: h)
+                .applying(CGAffineTransform(scaleX: bounds.width / CGFloat(width), y: bounds.height / CGFloat(height)))
+                .offsetBy(dx: bounds.minX, dy: bounds.minY)
+        }
+    }
+
+    private static func raster(_ image: CGImage, in rect: CGRect, limit: Int) -> Raster? {
+        let clipped = rect.integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard let (bytes, width, height) = pixels(image, in: clipped, maxWidth: limit, maxHeight: 80) else { return nil }
+        return Raster(bytes: bytes, width: width, height: height, bounds: clipped)
+    }
+
     private static func pixels(_ image: CGImage, in rect: CGRect, maxWidth: Int,
                                maxHeight: Int) -> ([UInt8], Int, Int)? {
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
@@ -90,6 +177,30 @@ extension TextInk {
         let g = Int(green) - Int(other.green)
         let b = Int(blue) - Int(other.blue)
         return r * r + g * g + b * b
+    }
+
+    func isTint(towards foreground: Self, from background: Self) -> Bool {
+        distanceFromRamp(background, foreground) <= 57
+    }
+
+    func readable(on background: Self) -> Self {
+        func luminance(_ ink: Self) -> Double {
+            func channel(_ v: UInt8) -> Double {
+                let x = Double(v) / 255
+                return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(ink.red) + 0.7152 * channel(ink.green) + 0.0722 * channel(ink.blue)
+        }
+        let base = luminance(background)
+        let end: Double = base > 0.179 ? 0 : 255
+        for step in 0...12 {
+            let factor = Double(step) / 12
+            func blend(_ value: UInt8) -> UInt8 { UInt8((Double(value) * (1 - factor) + end * factor).rounded()) }
+            let ink = TextInk(red: blend(red), green: blend(green), blue: blend(blue))
+            let light = luminance(ink)
+            if (max(light, base) + 0.05) / (min(light, base) + 0.05) >= 4.5 { return ink }
+        }
+        return self
     }
 
     fileprivate func distanceFromRamp(_ background: Self, _ foreground: Self) -> Double {

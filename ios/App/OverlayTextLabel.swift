@@ -10,17 +10,17 @@ final class OverlayTextLabel: UILabel {
         attributedText = text
     }
 
-    static func text(_ result: RegionTranslation, font: UIFont, foreground: TextInk) -> NSAttributedString {
+    static func text(_ result: RegionTranslation, font: UIFont, foreground: TextInk, background: TextInk? = nil, alignment: NSTextAlignment = .center) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
+        paragraph.alignment = alignment
         paragraph.lineBreakMode = .byWordWrapping
         let text = NSMutableAttributedString(string: result.translation ?? "",
-                                             attributes: [.font: font, .foregroundColor: foreground.uiColor,
+                                             attributes: [.font: font, .foregroundColor: (background.map { foreground.readable(on: $0) } ?? foreground).uiColor,
                                                           .paragraphStyle: paragraph])
         for span in result.colors ?? [] {
             guard span.location >= 0, span.length > 0, span.location <= text.length,
                   span.length <= text.length - span.location else { continue }
-            text.addAttribute(.foregroundColor, value: span.ink.uiColor,
+            text.addAttribute(.foregroundColor, value: (background.map { span.ink.readable(on: $0) } ?? span.ink).uiColor,
                               range: NSRange(location: span.location, length: span.length))
         }
         return text

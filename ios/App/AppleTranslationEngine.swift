@@ -45,6 +45,16 @@ enum ApplePreference: String, CaseIterable {
         return try await VisionRecognition.regions(url: repository.imageURL(session.id), width: session.width, height: session.height)
     }
 
+    func translationUnits(for session: ScreenshotSession) -> [TranslationUnit] {
+        TranslationUnit.grouped(session.regions, width: Double(session.width), height: Double(session.height))
+    }
+
+    func translateUnits(_ units: [TranslationUnit], configuration: EngineConfiguration,
+                        emit: @MainActor (String, RegionTranslation) throws -> Void) async throws {
+        guard let preference = ApplePreference(engine: configuration.engine) else { throw TranslationFailure.unavailable }
+        try await Self.translateUnits(units, preference: preference, readiness: readiness, emit: emit)
+    }
+
     func translate(_ regions: [TextRegion], configuration: EngineConfiguration,
                    emit: @MainActor (String, RegionTranslation) throws -> Void) async throws {
         guard let preference = ApplePreference(engine: configuration.engine) else { throw TranslationFailure.unavailable }
@@ -54,9 +64,18 @@ enum ApplePreference: String, CaseIterable {
     static func translate(_ regions: [TextRegion], preference: ApplePreference,
                           readiness: @MainActor (ApplePreference) async -> LanguageAvailability.Status = { await $0.readiness() },
                           emit: @MainActor (String, RegionTranslation) throws -> Void) async throws {
+        try await translateUnits(regions.map(TranslationUnit.init), preference: preference, readiness: readiness, emit: emit)
+    }
+
+    static func translateUnits(_ units: [TranslationUnit], preference: ApplePreference,
+                               readiness: @MainActor (ApplePreference) async -> LanguageAvailability.Status = { await $0.readiness() },
+                               emit: @MainActor (String, RegionTranslation) throws -> Void) async throws {
         var requests: [TranslationSession.Request] = []
-        for region in regions {
-            if region.rawText.range(of: "\\p{Han}", options: .regularExpression) == nil {
+        for unit in units {
+            let region = unit.requestRegion
+            if let fixed = unit.fixedTranslation {
+                try emit(unit.id, RegionTranslation(source: unit.source, translation: fixed))
+            } else if region.rawText.range(of: "\\p{Han}", options: .regularExpression) == nil {
                 try emit(region.id, RegionTranslation(source: region.rawText, translation: region.rawText))
             } else if let appearance = region.appearance, !appearance.colors.isEmpty {
                 requests.append(.init(sourceText: FormattedTranslation.source(region.rawText, appearance: appearance),

@@ -44,8 +44,13 @@ public struct ScreenshotSession: Identifiable, Codable, Sendable {
     public var currencyChoices: [String: RegionCurrencyChoices] = [:]
 
     public func source(for region: TextRegion) -> String {
-        if let source = displayedResults[region.id]?.source, !source.isEmpty { return source }
+        if let source = result(for: region.id)?.source, !source.isEmpty { return source }
         return region.rawText
+    }
+
+    public func result(for id: String) -> RegionTranslation? {
+        let displayed = displayedResults
+        return displayed[id] ?? displayed.values.first { $0.coveredRegionIDs?.contains(id) == true }
     }
 
     public var displayedResults: [String: RegionTranslation] { completeResults ?? attempt.results }
@@ -271,10 +276,11 @@ public struct HistoryGroup: Identifiable {
     public func retry(_ id: UUID, configuration: EngineConfiguration? = nil) throws {
         guard var session = sessions.first(where: { $0.id == id }) else { throw CocoaError(.fileNoSuchFile) }
         let chosen = configuration ?? session.attempt.configuration
-        let keepPartial = session.attempt.state != .ready && chosen == session.attempt.configuration
+        let keepPartial = configuration == nil && session.attempt.state != .ready
         let results = keepPartial ? session.attempt.results : [:]
+        let contextual = !keepPartial || session.attempt.contextual == true
         let order = (sessions.map { $0.attempt.order }.max() ?? 0) + 1
-        session.attempt = TranslationAttempt(configuration: chosen, order: order)
+        session.attempt = TranslationAttempt(configuration: chosen, order: order, contextual: contextual)
         session.attempt.results = results
         try save(session)
         startWorker()
@@ -367,11 +373,17 @@ public struct HistoryGroup: Identifiable {
             }
             session.attempt.state = .translating
             try save(session)
-            let remaining = session.regions.filter { session.attempt.results[$0.id]?.translation?.isEmpty != false }
-            let expected = Set(remaining.map(\.id))
+            let units = session.attempt.contextual == true ? engine.translationUnits(for: session)
+                : session.regions.map(TranslationUnit.init)
+            let covered = units.flatMap(\.regionIDs)
+            guard covered.count == session.regions.count, Set(covered) == Set(session.regions.map(\.id)) else {
+                throw TranslationFailure.invalidRegions
+            }
+            let remaining = units.filter { session.attempt.results[$0.id]?.translation?.isEmpty != false }
+            let expected = Dictionary(uniqueKeysWithValues: remaining.map { ($0.id, $0) })
             var received = Set<String>()
-            try await engine.translate(remaining, configuration: session.attempt.configuration) { regionID, result in
-                guard expected.contains(regionID), received.insert(regionID).inserted else { throw TranslationFailure.invalidResponse }
+            try await engine.translateUnits(remaining, configuration: session.attempt.configuration) { regionID, result in
+                guard let unit = expected[regionID], received.insert(regionID).inserted else { throw TranslationFailure.invalidResponse }
                 switch result.outcome {
                 case .translated:
                     guard result.translation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { throw TranslationFailure.invalidResponse }
@@ -379,11 +391,11 @@ public struct HistoryGroup: Identifiable {
                     guard result.translation == nil else { throw TranslationFailure.invalidResponse }
                 }
                 var updated = try self.current(id, attempt: attemptID, generation: token)
-                updated.attempt.results[regionID] = result
+                updated.attempt.results[regionID] = result.placed(on: unit)
                 try self.save(updated)
             }
             session = try current(id, attempt: attemptID, generation: token)
-            guard session.regions.allSatisfy({ session.attempt.results[$0.id] != nil }) else {
+            guard units.allSatisfy({ session.attempt.results[$0.id] != nil }) else {
                 throw TranslationFailure.invalidResponse
             }
             if session.attempt.results.values.contains(where: { $0.outcome == .unreadable }) {
