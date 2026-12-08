@@ -62,10 +62,10 @@ struct ScreenshotInk {
 
     /// A compact pill has matching top and bottom colored strokes on either side of the ink.
     static func outline(_ image: CGImage, around source: CGRect, background: TextInk,
-                        foreground: TextInk) -> TranslationOverlay.Outline? {
+                        foreground: TextInk, allowsPaleFill: Bool = false) -> TranslationOverlay.Outline? {
         let saturation = Int(max(background.red, background.green, background.blue))
             - Int(min(background.red, background.green, background.blue))
-        if saturation >= 13 {
+        if saturation >= (allowsPaleFill ? 8 : 13) {
             let filledArea = source.insetBy(dx: -source.height * 3.2, dy: -source.height * 1.15)
             if let raster = raster(image, in: filledArea, limit: 240),
                let filled = filledControl(raster, around: raster.local(source), fill: background) {
@@ -103,11 +103,11 @@ struct ScreenshotInk {
         // A saturated fill can be distinguished from the page even when its text
         // is white and the button has no separate outline.
         let saturation = Int(max(fill.red, fill.green, fill.blue)) - Int(min(fill.red, fill.green, fill.blue))
-        guard saturation >= 13, raster.width >= 8, raster.height >= 8 else { return nil }
+        guard raster.width >= 8, raster.height >= 8 else { return nil }
         let center = min(raster.width - 1, max(0, Int(source.midX)))
         let y0 = max(0, Int(source.minY) - 1)
         let y1 = min(raster.height - 1, Int(source.maxY.rounded(.up)))
-        let tolerance = saturation > 35 ? 33 : 15
+        let tolerance = saturation > 35 ? 33 : saturation >= 13 ? 15 : max(9, saturation)
         func isFill(_ x: Int, _ y: Int) -> Bool { raster.ink(x, y).distanceSquared(to: fill) < tolerance * tolerance }
         guard y0 < y1, isFill(center, y0), isFill(center, y1),
               let firstOutside = stride(from: y0, through: 0, by: -1).first(where: { !isFill(center, $0) }),
@@ -121,8 +121,35 @@ struct ScreenshotInk {
         let surrounding = raster.ink(center, firstOutside)
         guard surrounding.distanceSquared(to: fill) >= (tolerance + 5) * (tolerance + 5),
               surrounding.distanceSquared(to: raster.ink(center, lastOutside)) <= tolerance * tolerance else { return nil }
+        if saturation < 13 {
+            guard surrounding.distanceSquared(to: raster.ink(left, middle)) <= tolerance * tolerance,
+                  surrounding.distanceSquared(to: raster.ink(right, middle)) <= tolerance * tolerance else { return nil }
+        }
         return .init(frame: raster.frame(x: left + 1, y: firstOutside + 1, width: right - left - 1,
                                          height: lastOutside - firstOutside - 1), stroke: nil, surrounding: surrounding)
+    }
+
+    static func clearFilledControl(_ image: CGImage, surface: TranslationOverlay.Outline,
+                                   except text: CGRect, fill: TextInk) -> Bool {
+        guard let surrounding = surface.surrounding, surface.frame.contains(text),
+              let raster = raster(image, in: surface.frame, limit: 220) else { return false }
+        let label = raster.local(text.insetBy(dx: -1, dy: -1))
+        let corner = max(2, raster.height / 4)
+        let allowance = max(2, raster.width * raster.height / 800)
+        var unusual = 0
+        for y in 0..<raster.height {
+            for x in 0..<raster.width where !label.contains(CGPoint(x: x, y: y)) {
+                let ink = raster.ink(x, y)
+                if ink.distanceSquared(to: fill) <= 23 * 23 { continue }
+                // Rounded corners can contain antialiasing between the fill and the page.
+                let roundedCorner = (x < corner || x >= raster.width - corner) &&
+                    (y < corner || y >= raster.height - corner)
+                if roundedCorner, ink.distanceFromRamp(fill, surrounding) <= 12 { continue }
+                unusual += 1
+                if unusual > allowance { return false }
+            }
+        }
+        return true
     }
 
     /// Repeating a vertically uniform strip preserves card rails and section backgrounds.

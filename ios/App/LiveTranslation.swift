@@ -45,7 +45,16 @@ struct FloatingWindowReadiness {
     @ObservationIgnored private var startTimeout: Task<Void, Never>?
     @ObservationIgnored private var processing: Task<Void, Never>?
     @ObservationIgnored private var pendingNearbyFrame: SampledLiveFrame?
+    @ObservationIgnored private var completedNearby: NearbyPresentation?
     @ObservationIgnored private var sequence = LiveFrameSequence()
+
+    private struct NearbyPresentation {
+        let image: CGImage
+        let regions: [TextRegion]
+        let results: [String: RegionTranslation]
+        let edge: ReadingEdge?
+    }
+
     private struct TranslationKey: Hashable {
         let source: String
         let kind: TranslationUnit.Kind
@@ -310,9 +319,13 @@ struct FloatingWindowReadiness {
         let image = frame.image
         guard sequence.admit(signature: frame.signature, width: image.width, height: image.height) else { return }
         processing?.cancel()
-        // A new target gets an immediate preview. Refresh a stationary target
-        // in one paint so its readable labels survive capture noise and reacquisition.
-        let progressive = !movingScope || moved
+        // Keep a coherent translation on screen while the reader moves.
+        if movingScope, moved, sequence.beginNearbyUpdate() {
+            let previous = completedNearby
+            guard present(previous?.image ?? image, previous?.regions ?? [], previous?.results ?? [:],
+                          edge: previous?.edge, updating: true) else { return }
+        }
+        let progressive = !movingScope
         if progressive { guard present(image, [], [:]) else { return } }
         let ticket = sequence.generation
         processing = Task {
@@ -353,15 +366,17 @@ struct FloatingWindowReadiness {
             } else { missing.append(unit) }
         }
         guard !missing.isEmpty else {
-            _ = present(image, regions, results)
+            presentCompleted(image, regions, results, ticket: ticket, session: session)
             return
         }
         if progressive && !results.isEmpty { guard present(image, regions, results) else { return } }
         var lastPaint = -Double.infinity
         let sources = Dictionary(uniqueKeysWithValues: missing.map { ($0.id, TranslationKey($0)) })
+        var pending = Set(sources.keys)
         try await AppleTranslationEngine.translateUnits(missing, preference: preference) { id, result in
             try Task.checkCancellation()
             guard self.sessionID == session, self.sequence.accepts(ticket), let key = sources[id] else { throw CancellationError() }
+            pending.remove(id)
             if self.cache.count >= 512 { self.cache.removeAll(keepingCapacity: true) }
             self.cache[key] = result
             for match in groups[key] ?? [] { results[match.id] = result.placed(on: match) }
@@ -371,12 +386,23 @@ struct FloatingWindowReadiness {
                 lastPaint = now
             }
         }
-        guard sessionID == session, sequence.accepts(ticket), !Task.isCancelled else { return }
-        _ = present(image, regions, results)
+        if movingScope, !pending.isEmpty { throw TranslationFailure.invalidResponse }
+        presentCompleted(image, regions, results, ticket: ticket, session: session)
     }
 
-    private func present(_ image: CGImage, _ regions: [TextRegion], _ results: [String: RegionTranslation]) -> Bool {
-        guard let sample = LiveVideo.sample(image: image, regions: regions, results: results, nearby: movingScope, edge: area?.edge) else {
+    private func presentCompleted(_ image: CGImage, _ regions: [TextRegion], _ results: [String: RegionTranslation],
+                                  ticket: Int, session: UUID) {
+        guard sessionID == session, !Task.isCancelled, sequence.accepts(ticket) else { return }
+        if present(image, regions, results, reportCoverage: movingScope), movingScope,
+           sequence.finishNearbyUpdate(ticket) {
+            completedNearby = NearbyPresentation(image: image, regions: regions, results: results, edge: area?.edge)
+        }
+    }
+
+    private func present(_ image: CGImage, _ regions: [TextRegion], _ results: [String: RegionTranslation],
+                         edge: ReadingEdge? = nil, updating: Bool = false, reportCoverage: Bool = false) -> Bool {
+        guard let sample = LiveVideo.sample(image: image, regions: regions, results: results, nearby: movingScope,
+                                           edge: edge ?? area?.edge, updating: updating, reportCoverage: reportCoverage) else {
             stop("This frame could not be displayed. Start live translation again.")
             return false
         }
@@ -419,6 +445,7 @@ struct FloatingWindowReadiness {
         processing?.cancel()
         processing = nil
         pendingNearbyFrame = nil
+        completedNearby = nil
         sessionID = nil
         #if canImport(ScreenCaptureKit)
         if let capture { SCContentSharingPicker.shared.remove(capture) }

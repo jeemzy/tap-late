@@ -44,4 +44,28 @@ struct LiveReadingTests {
         let reacquired = frames.admit(signature: [1, 3], width: 30, height: 20)
         #expect(reacquired)
     }
+
+    @Test func nearbyUpdateStaysVisibleUntilTheLatestTargetCompletes() {
+        var frames = LiveFrameSequence()
+        let admittedEarlier = frames.admit(signature: [1], width: 20, height: 30)
+        #expect(admittedEarlier)
+        let earlier = frames.generation
+        let started = frames.beginNearbyUpdate()
+        #expect(started)
+
+        frames.invalidate()
+        let admittedLatest = frames.admit(signature: [2], width: 20, height: 30)
+        #expect(admittedLatest)
+        let latest = frames.generation
+        let duplicate = frames.beginNearbyUpdate()
+        #expect(!duplicate)
+        let staleCompletion = frames.finishNearbyUpdate(earlier)
+        #expect(!staleCompletion)
+        let stillUpdating = frames.beginNearbyUpdate()
+        #expect(!stillUpdating)
+        let completion = frames.finishNearbyUpdate(latest)
+        #expect(completion)
+        let startedAgain = frames.beginNearbyUpdate()
+        #expect(startedAgain)
+    }
 }

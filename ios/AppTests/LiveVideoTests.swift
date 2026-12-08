@@ -99,19 +99,157 @@ import TapLateCore
         try await checkRenderedSelector(image: image, regions: regions, results: results, pairedIcons: 3)
     }
 
+    @Test(arguments: [false, true])
+    func parcelShortcutsReflowWithoutErasingAnEdgeMark(hasEdgeMark: Bool) async throws {
+        let size = CGSize(width: 468, height: 288)
+        let fill = TextInk(red: 249, green: 237, blue: 236)
+        let ink = TextInk(red: 129, green: 123, blue: 123)
+        let tracking = "YT1234567890"
+        let source = ["售卖商品勿拆", "拍摄数量照片", "拍摄尺码照片"]
+        let fragments = ["勿拆", "数量", "尺码"]
+        let english = ["Keep items sealed", "Take quantity photos", "Take photos of the size"]
+        let chips = (0..<3).map { CGRect(x: 18 + $0 * 147, y: 112, width: 133, height: 30) }
+        let drawingRegions = source.enumerated().map { index, text in
+            TextRegion(id: String(index), rawText: text, confidence: 1,
+                       rect: .init(x: chips[index].minX + 16, y: 119, width: 99, height: 16),
+                       appearance: .init(background: fill, foreground: ink))
+        }
+        let trackerOrigin = CGPoint(x: 130, y: 24)
+        let mark = CGRect(x: 441, y: 114, width: 3, height: 8)
+        let pager = CGRect(x: 208, y: 192, width: 46, height: 4)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = try #require(UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            for (chip, region) in zip(chips, drawingRegions) {
+                fill.uiColor.setFill()
+                UIBezierPath(roundedRect: chip, cornerRadius: 4).fill()
+                (region.rawText as NSString).draw(at: region.frame.origin, withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 15), .foregroundColor: ink.uiColor,
+                ])
+            }
+            (tracking as NSString).draw(at: trackerOrigin, withAttributes: [
+                .font: UIFont.monospacedSystemFont(ofSize: 18, weight: .semibold), .foregroundColor: UIColor.systemRed,
+            ])
+            UIColor.systemBlue.setFill()
+            context.fill(pager)
+            if hasEdgeMark { context.fill(mark) }
+        }.cgImage)
+        let recognized = try await VisionRecognition.regions(in: image)
+        let tracker = try #require(recognized.first { $0.rawText == tracking })
+        let regions = try fragments.map { fragment in try #require(recognized.first { $0.rawText.contains(fragment) }) }
+        let units = TranslationUnit.grouped(recognized, width: size.width, height: size.height, includesStatusBar: false)
+        let results = try Dictionary(uniqueKeysWithValues: zip(regions, english).map { region, label in
+            let unit = try #require(units.first { $0.id == region.id })
+            return (unit.id, RegionTranslation(source: unit.source, translation: label).placed(on: unit))
+        })
+        let layout = LiveVideo.nearbyLayout(image: image, regions: recognized, results: results)
+        #expect(layout.labels[tracker.id] == nil)
+        #expect(layout.masks.allSatisfy { !$0.frame.intersects(tracker.frame) && !$0.frame.intersects(pager) })
+        if hasEdgeMark {
+            #expect(layout.masks.allSatisfy { !$0.frame.intersects(mark) })
+            #expect(layout.labels.values.allSatisfy { !$0.frame.intersects(mark) })
+            return
+        }
+
+        let labels = try regions.map { try #require(layout.labels[$0.id]) }
+        #expect(labels.map { $0.text.string } == english)
+        #expect(labels.allSatisfy { $0.appearance.background.distanceSquared(to: fill) <= 8 * 8 })
+        #expect(zip(labels, labels.dropFirst()).allSatisfy { first, second in
+            first.frame.minY < second.frame.minY ||
+                (first.frame.minY == second.frame.minY && first.frame.minX < second.frame.minX)
+        })
+        try await checkRenderedSelector(image: image, regions: recognized, results: results)
+    }
+
+    @Test func parcelHeaderFitsItsLabelsAroundTheTrackingNumber() async throws {
+        let size = CGSize(width: 468, height: 288)
+        let tracking = "YT1234567890"
+        let sources = ["快递单号", tracking, "复制", "到库状态", "未到库"]
+        let english = ["Tracking number", tracking, "Copy", "Warehouse status", "Not arrived at warehouse"]
+        let origins = [
+            CGPoint(x: 24, y: 29), CGPoint(x: 144, y: 29), CGPoint(x: 397, y: 29),
+            CGPoint(x: 24, y: 106), CGPoint(x: 144, y: 106),
+        ]
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = try #require(UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor(white: 0.58, alpha: 1).setStroke()
+            UIBezierPath(roundedRect: CGRect(x: 380, y: 20, width: 68, height: 36), cornerRadius: 18).stroke()
+            for (index, source) in sources.enumerated() {
+                (source as NSString).draw(at: origins[index], withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 17, weight: index == 1 ? .semibold : .regular),
+                    .foregroundColor: index == 1 ? UIColor.systemRed : UIColor(white: 0.40, alpha: 1),
+                ])
+            }
+        }.cgImage)
+        let regions = try await VisionRecognition.regions(in: image)
+        let results = try Dictionary(uniqueKeysWithValues: zip(sources, english).map { source, value in
+            let region = try #require(regions.first { $0.rawText == source })
+            return (region.id, RegionTranslation(source: source, translation: value))
+        })
+        let layout = LiveVideo.nearbyLayout(image: image, regions: regions, results: results)
+        let tracker = try #require(regions.first { $0.rawText == tracking })
+        #expect(layout.labels[tracker.id] == nil)
+        #expect(layout.masks.allSatisfy { !$0.frame.intersects(tracker.frame) })
+        #expect(Set(layout.labels.values.map { $0.text.string }) == Set(english.filter { $0 != tracking }))
+    }
+
+    @Test func longParcelNoticeWrapsAtReadableSizeInsideTheCrop() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 468, height: 288)
+        let image = try #require(UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }.cgImage)
+        let notice = TextRegion(id: "notice", rawText: "我司免费仓储时间为：入仓时间加180天，无付费仓储服务。", confidence: 1,
+                                rect: .init(x: 25, y: 92, width: 395, height: 16))
+        let next = TextRegion(id: "next", rawText: "包裹备注", confidence: 1,
+                              rect: .init(x: 25, y: 172, width: 66, height: 16))
+        let english = "Free storage lasts 180 days from the date your parcel arrives at the warehouse. Paid storage is unavailable."
+        let result = RegionTranslation(source: notice.rawText, translation: english)
+        let layout = LiveVideo.nearbyLayout(image: image, regions: [notice, next], results: [notice.id: result])
+        let label = try #require(layout.labels[notice.id])
+        #expect(label.text.string == english)
+        #expect(label.textFrame.maxY <= next.frame.minY)
+        let font = try #require(label.text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        #expect(font.pointSize >= 18)
+    }
+
+    @Test func updatingMarkerKeepsThePreviousCropAndItsRim() throws {
+        let size = CGSize(width: 468, height: 288)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = try #require(UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.systemRed.setFill()
+            context.fill(CGRect(x: 40, y: 208, width: 122, height: 24))
+        }.cgImage)
+        let sampler = LiveFrameSampler(scope: .whole)
+        func signature(updating: Bool) throws -> [UInt8] {
+            let sample = try #require(LiveVideo.sample(image: image, regions: [], results: [:],
+                                                       nearby: true, edge: .above, updating: updating))
+            return try #require(sample.withUnsafeSampleBuffer { sampler.frame($0, orientation: .up)?.signature })
+        }
+        let completed = try signature(updating: false)
+        let waiting = try signature(updating: true)
+        let changed = completed.indices.filter { abs(Int(completed[$0]) - Int(waiting[$0])) > 8 }
+        #expect(!changed.isEmpty)
+        #expect(changed.allSatisfy { $0 % 96 > 71 })
+    }
+
     private func checkRenderedSelector(image: CGImage, regions: [TextRegion], results: [String: RegionTranslation],
                                        pairedIcons: Int = 0) async throws {
         let size = CGSize(width: image.width, height: image.height)
         let inset = (480.0 * ScopeBorder.inset).rounded()
         let content = CGRect(x: 0, y: 0, width: 480, height: 300).insetBy(dx: inset, dy: inset)
         let scale = min(content.width / size.width, content.height / size.height)
-        let layout = TranslationOverlay(size: size, regions: regions, results: results, minimumFont: max(14, content.width * 0.063) / scale,
-                                        pictureInPicture: true, appearance: { $0.appearance },
-                                        probes: .init(outline: { rect, colors in
-            ScreenshotInk.outline(image, around: rect, background: colors.background, foreground: colors.foreground)
-        }, mark: { ScreenshotInk.mark(image, in: $0, background: $1) },
-           stretchable: { ScreenshotInk.stretchable(image, in: $0) }),
-                                        isClear: { ScreenshotInk.isClear(image, in: $0, background: $1) })
+        let layout = LiveVideo.nearbyLayout(image: image, regions: regions, results: results)
         #expect(layout.artwork.count == pairedIcons)
         for artwork in layout.artwork {
             let item = try #require(layout.labels[artwork.regionID])
@@ -125,10 +263,10 @@ import TapLateCore
             return CIContext().createCGImage(image, from: image.extent)
         })
         let viewportHeight = min(content.height / scale, layout.height)
-        let top = layout.focusOffset(viewportHeight: viewportHeight)
+        let top = layout.focusOffset(viewportHeight: viewportHeight, keepAllVisible: true)
         let left = content.midX - size.width * scale / 2
         let first = content.midY - viewportHeight * scale / 2
-        for region in regions {
+        for region in regions where results[region.id]?.translation != nil {
             let label = try #require(layout.labels[region.id])
             let expected = try #require(results[region.id]?.translation)
             let rect = CGRect(x: left + label.textFrame.minX * scale, y: first + (label.textFrame.minY - top) * scale,

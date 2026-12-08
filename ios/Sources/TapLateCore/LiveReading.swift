@@ -40,6 +40,7 @@ public struct LiveFrameSequence: Sendable {
     private var signature: [UInt8] = []
     private var width = 0
     private var height = 0
+    private var updatingNearby = false
 
     public init() {}
 
@@ -60,4 +61,16 @@ public struct LiveFrameSequence: Sendable {
     }
 
     public func accepts(_ ticket: Int) -> Bool { generation == ticket }
+
+    public mutating func beginNearbyUpdate() -> Bool {
+        guard !updatingNearby else { return false }
+        updatingNearby = true
+        return true
+    }
+
+    public mutating func finishNearbyUpdate(_ ticket: Int) -> Bool {
+        guard accepts(ticket) else { return false }
+        updatingNearby = false
+        return true
+    }
 }

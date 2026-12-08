@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import OSLog
 import UIKit
 import TapLateCore
 
@@ -79,31 +80,60 @@ final class LiveFrameSampler {
 }
 
 @MainActor enum LiveVideo {
-    static func sample(image: CGImage, regions: [TextRegion], results: [String: RegionTranslation], nearby: Bool = false, edge: ReadingEdge? = nil) -> CMReadySampleBuffer<CVReadOnlyPixelBuffer>? {
+    private static let nearbySize = CGSize(width: 480, height: 300)
+    private static let nearbyContent = CGRect(origin: .zero, size: nearbySize)
+        .insetBy(dx: (nearbySize.width * ScopeBorder.inset).rounded(), dy: (nearbySize.width * ScopeBorder.inset).rounded())
+    private static let coverage = Logger(subsystem: "com.jeemzy.taplate", category: "live-coverage")
+
+    static func sample(image: CGImage, regions: [TextRegion], results: [String: RegionTranslation], nearby: Bool = false,
+                       edge: ReadingEdge? = nil, updating: Bool = false,
+                       reportCoverage: Bool = false) -> CMReadySampleBuffer<CVReadOnlyPixelBuffer>? {
         let attributes = CVPixelBufferCreationAttributes(
             pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
-            size: CVImageSize(width: nearby ? 480 : image.width, height: nearby ? 300 : image.height),
+            size: CVImageSize(width: nearby ? Int(nearbySize.width) : image.width, height: nearby ? Int(nearbySize.height) : image.height),
             compatibility: [.cgBitmapContext, .ioSurfaceCoreAnimation])
         guard let writable = try? CVMutablePixelBuffer(attributes) else { return nil }
         let rendered = writable.withUnsafeBuffer { pixels in
             guard CVPixelBufferLockBaseAddress(pixels, []) == kCVReturnSuccess else { return false }
             defer { CVPixelBufferUnlockBaseAddress(pixels, []) }
-            return draw(image, regions, results, nearby: nearby, edge: edge, into: pixels)
+            return draw(image, regions, results, nearby: nearby, edge: edge, updating: updating,
+                        reportCoverage: reportCoverage, into: pixels)
         }
         guard rendered else { return nil }
         let frame = CVReadOnlyPixelBuffer(writable)
         return CMReadySampleBuffer(pixelBuffer: frame, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()))
     }
 
+    static func nearbyLayout(image: CGImage, regions: [TextRegion], results: [String: RegionTranslation]) -> TranslationOverlay {
+        layout(image: image, regions: regions, results: results, content: nearbyContent, nearby: true)
+    }
+
+    private static func layout(image: CGImage, regions: [TextRegion], results: [String: RegionTranslation],
+                               content: CGRect, nearby: Bool) -> TranslationOverlay {
+        let size = CGSize(width: image.width, height: image.height)
+        let scale = min(content.width / size.width, content.height / size.height)
+        return TranslationOverlay(size: size, regions: regions, results: results,
+                                  minimumFont: max(14, content.width * 0.063) / scale,
+                                  pictureInPicture: true, compactFont: nearby ? 18 / scale : nil,
+                                  appearance: { $0.appearance },
+                                  probes: .init(outline: { rect, colors in
+            ScreenshotInk.outline(image, around: rect, background: colors.background, foreground: colors.foreground,
+                                  allowsPaleFill: nearby)
+        }, mark: { ScreenshotInk.mark(image, in: $0, background: $1) },
+           stretchable: { ScreenshotInk.stretchable(image, in: $0) },
+           clearFilledControl: { ScreenshotInk.clearFilledControl(image, surface: $0, except: $1, fill: $2) }),
+                                  isClear: { ScreenshotInk.isClear(image, in: $0, background: $1) })
+    }
+
     private static func draw(_ image: CGImage, _ regions: [TextRegion], _ results: [String: RegionTranslation],
-                             nearby: Bool, edge: ReadingEdge?, into pixels: CVPixelBuffer) -> Bool {
+                             nearby: Bool, edge: ReadingEdge?, updating: Bool, reportCoverage: Bool,
+                             into pixels: CVPixelBuffer) -> Bool {
         let flags = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pixels), width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels),
                                   bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pixels),
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: flags) else { return false }
         let canvas = CGSize(width: ctx.width, height: ctx.height)
-        let inset = nearby ? (canvas.width * ScopeBorder.inset).rounded() : 0
-        let content = CGRect(origin: .zero, size: canvas).insetBy(dx: inset, dy: inset)
+        let content = nearby ? nearbyContent : CGRect(origin: .zero, size: canvas)
         let scale = min(content.width / CGFloat(image.width), content.height / CGFloat(image.height))
         if nearby {
             ctx.saveGState()
@@ -113,16 +143,10 @@ final class LiveFrameSampler {
             ctx.restoreGState()
         }
         let original = UIImage(cgImage: image)
-        let layout = TranslationOverlay(size: original.size, regions: regions, results: results,
-                                        minimumFont: max(14, content.width * 0.063) / scale,
-                                        pictureInPicture: true, appearance: { $0.appearance },
-                                        probes: .init(outline: { rect, colors in
-            ScreenshotInk.outline(image, around: rect, background: colors.background, foreground: colors.foreground)
-        }, mark: { ScreenshotInk.mark(image, in: $0, background: $1) },
-           stretchable: { ScreenshotInk.stretchable(image, in: $0) }),
-                                        isClear: { ScreenshotInk.isClear(image, in: $0, background: $1) })
+        let layout = nearby ? nearbyLayout(image: image, regions: regions, results: results)
+            : Self.layout(image: image, regions: regions, results: results, content: content, nearby: false)
         let viewportHeight = min(content.height / scale, layout.height)
-        let top = layout.focusOffset(viewportHeight: viewportHeight)
+        let top = layout.focusOffset(viewportHeight: viewportHeight, keepAllVisible: nearby)
         ctx.saveGState()
         ctx.clip(to: content)
         ctx.translateBy(x: content.midX - original.size.width * scale / 2,
@@ -134,6 +158,7 @@ final class LiveFrameSampler {
         UIColor.systemBackground.setFill()
         ctx.fill(CGRect(x: 0, y: top, width: original.size.width, height: viewportHeight))
         let viewport = CGRect(x: 0, y: top, width: original.size.width, height: viewportHeight)
+        let visible = nearby ? layout.visibleLabels(in: viewport) : Set(layout.labels.keys)
         for slice in layout.slices where slice.destination.intersects(viewport) {
             ctx.saveGState()
             ctx.clip(to: slice.destination)
@@ -142,11 +167,11 @@ final class LiveFrameSampler {
                                      width: original.size.width, height: original.size.height * scaleY))
             ctx.restoreGState()
         }
-        for mask in layout.masks where mask.frame.intersects(viewport) {
+        for mask in layout.masks where mask.labelIDs.isSubset(of: visible) && mask.frame.intersects(viewport) {
             ctx.setFillColor(mask.color.uiColor.cgColor)
             ctx.fill(mask.frame)
         }
-        for label in layout.labels.values where label.frame.intersects(viewport) {
+        for (id, label) in layout.labels where visible.contains(id) && label.frame.intersects(viewport) {
             ctx.setFillColor(label.appearance.background.uiColor.cgColor)
             let shape = CGPath(roundedRect: label.frame.insetBy(dx: 0.5, dy: 0.5),
                                cornerWidth: label.radius, cornerHeight: label.radius, transform: nil)
@@ -158,10 +183,35 @@ final class LiveFrameSampler {
             } else { ctx.fillPath() }
             label.text.draw(with: label.textFrame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }
-        for artwork in layout.artwork where artwork.destination.intersects(viewport) {
+        for artwork in layout.artwork where visible.contains(artwork.regionID) && artwork.destination.intersects(viewport) {
             if let icon = image.cropping(to: artwork.source.integral) { UIImage(cgImage: icon).draw(in: artwork.destination) }
         }
         ctx.restoreGState()
+        if nearby, updating { drawUpdating(in: ctx, canvas: canvas, content: content) }
+        if nearby, reportCoverage {
+            let han = regions.count { $0.rawText.range(of: "\\p{Han}", options: .regularExpression) != nil }
+            let translated = results.values.count {
+                guard let text = $0.translation else { return false }
+                return !text.isEmpty && text != $0.source && $0.kind != .verbatim
+            }
+            coverage.debug("Nearby OCR regions: \(regions.count), Chinese regions: \(han), translated units: \(translated), placed: \(layout.labels.count), fully visible: \(visible.count)")
+        }
         return true
+    }
+
+    private static func drawUpdating(in ctx: CGContext, canvas: CGSize, content: CGRect) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: 0, y: canvas.height)
+        ctx.scaleBy(x: 1, y: -1)
+        let text = NSAttributedString(string: "Updating…", attributes: [
+            .font: UIFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: UIColor.white,
+        ])
+        let size = text.size()
+        let frame = CGRect(x: content.maxX - size.width - 26, y: content.minY + 8,
+                           width: size.width + 18, height: size.height + 8)
+        UIColor(white: 0.10, alpha: 0.90).setFill()
+        UIBezierPath(roundedRect: frame, cornerRadius: frame.height / 2).fill()
+        text.draw(at: CGPoint(x: frame.minX + 9, y: frame.minY + 4))
     }
 }

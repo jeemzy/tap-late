@@ -10,6 +10,7 @@ extension TextRegion {
     struct Mask {
         let frame: CGRect
         let color: TextInk
+        let labelIDs: Set<String>
     }
 
     struct Outline {
@@ -43,6 +44,7 @@ extension TextRegion {
         var outline: (CGRect, TextAppearance) -> Outline? = { _, _ in nil }
         var mark: (CGRect, TextInk) -> CGRect? = { _, _ in nil }
         var stretchable: (CGRect) -> Bool = { _ in false }
+        var clearFilledControl: (Outline, CGRect, TextInk) -> Bool = { _, _, _ in false }
     }
 
     private struct Expansion {
@@ -62,7 +64,7 @@ extension TextRegion {
     private var added: CGFloat { expansions.reduce(0) { $0 + $1.height } }
 
     init(size: CGSize, regions: [TextRegion], results: [String: RegionTranslation], minimumFont: CGFloat,
-         pictureInPicture: Bool = false, appearance: (TextRegion) -> TextAppearance?,
+         pictureInPicture: Bool = false, compactFont: CGFloat? = nil, appearance: (TextRegion) -> TextAppearance?,
          probes: Probes = Probes(), isClear: (CGRect, TextInk) -> Bool) {
         self.size = size
         let bounds = CGRect(origin: .zero, size: size)
@@ -75,15 +77,16 @@ extension TextRegion {
             let inputs = row.compactMap { region -> Input? in
                 guard let result = results[region.id], let translated = result.translation, !translated.isEmpty,
                       translated != region.rawText, result.kind != .verbatim else { return nil }
+                let fallback = compactFont ?? (pictureInPicture && result.kind == .paragraph ? minimumFont * 0.67 : nil)
                 return Input(region: region, members: members[region.id] ?? [region], result: result,
-                             style: appearance(region) ?? Self.blackOnWhite, minimumFont: minimumFont)
+                             style: appearance(region) ?? Self.blackOnWhite, minimumFont: minimumFont, compactFont: fallback)
             }
             guard !inputs.isEmpty else { continue }
 
             let rowReady = row.allSatisfy { results[$0.id] != nil || $0.rawText.range(of: "\\p{Han}", options: .regularExpression) == nil }
             if rowReady, inputs.count >= 3, inputs.allSatisfy({ $0.members.count == 1 }),
                placeSelector(inputs, row: row, regions: regions, margin: margin, pictureInPicture: pictureInPicture,
-                             probes: probes, isClear: isClear) {
+                             filledButtons: compactFont != nil, probes: probes, isClear: isClear) {
                 continue
             }
             for input in inputs {
@@ -105,22 +108,23 @@ extension TextRegion {
                 let align: NSTextAlignment = centered ? .center
                     : (box.minX > size.width * 0.53 && !rowPeers.isEmpty ? .right : .left)
 
-                if let outline, placeOutlined(input, outline: outline, left: leftLimit, right: rightLimit,
+                if let outline, (compactFont == nil || outline.surrounding == nil ||
+                                 probes.clearFilledControl(outline, box, input.style.background)),
+                   placeOutlined(input, outline: outline, left: leftLimit, right: rightLimit,
                                               nextTop: nextTop, bounds: bounds, other: other, clear: isClear) {
                     continue
                 }
                 if let inline = inlineFrame(input, left: leftLimit, right: rightLimit, nextTop: nextTop,
-                                            alignment: align, other: other, bounds: bounds, pictureInPicture: pictureInPicture,
-                                            clear: isClear) {
+                                            alignment: align, other: other, bounds: bounds, clear: isClear) {
                     addLabel(input, frame: inline.0, text: inline.1)
                     continue
                 }
 
                 // Only prose may add height by repeating a strip inside its own card.
-                if input.result.kind == .paragraph, !pictureInPicture,
+                if input.isBodyText(in: size.width), (!pictureInPicture || compactFont != nil),
                    let strip = seam(after: box.maxY, before: nextTop, regions: other, probes: probes) {
                     let width = min(box.maxX - box.minX, bounds.maxX - box.minX)
-                    let text = input.text(at: input.minimumFont, alignment: .left)
+                    let text = input.text(at: compactFont ?? input.minimumFont, alignment: .left)
                     let height = text.wrappedHeight(at: width)
                     let needed = ceil(max(0, box.minY + height + input.minimumFont * 0.35 - strip.midY))
                     let intro = CGRect(x: box.minX, y: box.minY, width: width,
@@ -133,6 +137,7 @@ extension TextRegion {
                         let frame = CGRect(x: box.minX, y: box.minY + shift, width: width, height: height)
                         labels[region.id] = Label(frame: frame, textFrame: frame, text: text, appearance: input.style,
                                                   radius: 0, stroke: nil, detailsOnly: false)
+                        if pictureInPicture { focus.append((frame, input.members.count)) }
                         continue
                     }
                 }
@@ -146,25 +151,32 @@ extension TextRegion {
         region.frame.offsetBy(dx: 0, dy: offset(at: region.frame.minY))
     }
 
-    func focusOffset(viewportHeight: CGFloat) -> CGFloat {
+    func focusOffset(viewportHeight: CGFloat, keepAllVisible: Bool = false) -> CGFloat {
+        if keepAllVisible {
+            let combined = labels.values.reduce(CGRect.null) { $0.union($1.textFrame) }
+            if !combined.isNull, combined.height <= viewportHeight { return max(0, combined.maxY - viewportHeight) }
+        }
         guard let group = focus.max(by: { $0.count < $1.count }) else { return 0 }
-        return max(0, min(group.frame.minY, group.frame.maxY - viewportHeight + 3))
+        return max(0, min(height - viewportHeight, group.frame.minY, group.frame.maxY - viewportHeight + 3))
+    }
+
+    func visibleLabels(in viewport: CGRect) -> Set<String> {
+        var visible = Set(labels.compactMap { id, label in viewport.contains(label.textFrame) ? id : nil })
+        for mask in masks where mask.labelIDs.count > 1 && !mask.labelIDs.isSubset(of: visible) {
+            visible.subtract(mask.labelIDs)
+        }
+        return visible
     }
 
     private func inlineFrame(_ input: Input, left: CGFloat, right: CGFloat, nextTop: CGFloat,
                              alignment: NSTextAlignment, other: [TextRegion], bounds: CGRect,
-                             pictureInPicture: Bool, clear: (CGRect, TextInk) -> Bool) -> (CGRect, NSAttributedString)? {
+                             clear: (CGRect, TextInk) -> Bool) -> (CGRect, NSAttributedString)? {
         let source = input.source
         let sourceFrames = input.members.map(\.frame)
-        let prose = input.result.kind == .paragraph || input.result.kind == .processingTime
+        let prose = input.isBodyText(in: bounds.width) || input.result.kind == .processingTime
         // Wide text already has a usable column, which may have subtle field borders.
         let keepColumn = prose || source.width >= bounds.width * 0.62
-        var sizes = input.sizes
-        if pictureInPicture, input.result.kind == .paragraph {
-            // A wrapped paragraph can use the blank space inside its field at a body-text size.
-            sizes.append(input.minimumFont * 0.67)
-        }
-        for font in sizes {
+        for font in input.sizes {
             let text = input.text(at: font, alignment: alignment)
             let desired = keepColumn ? source.width : max(source.width, text.singleLineWidth + 2)
             let wide = min(right - left, desired)
@@ -216,7 +228,7 @@ extension TextRegion {
                       fits(frame, around: [original], peers: other,
                            color: outline.surrounding ?? input.style.background, clear: clear) else { continue }
                 masks.append(.init(frame: original.offsetBy(dx: 0, dy: offset(at: source.minY)),
-                                   color: outline.surrounding ?? input.style.background))
+                                   color: outline.surrounding ?? input.style.background, labelIDs: [input.region.id]))
                 addLabel(input, frame: frame, text: text, padding: pad, radius: height * 0.5, stroke: outline.stroke)
                 return true
             }
@@ -225,7 +237,7 @@ extension TextRegion {
     }
 
     private mutating func placeSelector(_ inputs: [Input], row: [TextRegion], regions: [TextRegion],
-                                        margin: CGFloat, pictureInPicture: Bool, probes: Probes,
+                                        margin: CGFloat, pictureInPicture: Bool, filledButtons: Bool, probes: Probes,
                                         isClear: (CGRect, TextInk) -> Bool) -> Bool {
         let memberIDs = Set(inputs.map(\.region.id))
         let peers = regions.filter { !memberIDs.contains($0.id) }
@@ -237,10 +249,23 @@ extension TextRegion {
         let rightEdge = row.filter { !memberIDs.contains($0.id) && $0.frame.minX >= source.maxX }.map(\.frame.minX).min() ?? size.width
         let available = rightEdge - leftEdge - 2 * margin
         guard available > inputs[0].minimumFont * 8 else { return false }
-        let background = inputs.map(\.style.background).max { a, b in
+        let surfaces = inputs.map { probes.outline($0.source, $0.style) }
+        let fills = surfaces.compactMap { surface in surface.flatMap { $0.stroke == nil ? $0.surrounding : nil } }
+        let surrounding = fills.first
+        let filledRow = filledButtons && fills.count == inputs.count && zip(surfaces, inputs).allSatisfy { surface, input in
+            guard let surface, let outside = surface.surrounding, let surrounding,
+                  outside.distanceSquared(to: surrounding) <= 24 * 24,
+                  surface.frame.width < available * 0.6,
+                  surface.frame.height <= input.source.height * 2.7,
+                  !inputs.contains(where: { $0.region.id != input.region.id && surface.frame.intersects($0.source) }) else { return false }
+            return probes.clearFilledControl(surface, input.source, input.style.background)
+        }
+        let commonBackground = inputs.map(\.style.background).max { a, b in
             inputs.filter { $0.style.background == a }.count < inputs.filter { $0.style.background == b }.count
         } ?? Self.blackOnWhite.background
+        let background = filledRow ? surrounding ?? commonBackground : commonBackground
         let icons = inputs.enumerated().map { index, input -> CGRect? in
+            guard !filledRow else { return nil }
             let box = input.source
             let previous = index > 0 ? inputs[index - 1].source.maxX : leftEdge
             let start = max(previous + 1, box.minX - scale * 2.6)
@@ -255,12 +280,11 @@ extension TextRegion {
             return nil
         }
         let dense = inputs.count >= 4
-        guard dense || icons.allSatisfy({ $0 != nil }) else { return false }
+        guard filledRow || dense || icons.allSatisfy({ $0 != nil }) else { return false }
         // Rebuild only when at least one label needs the extra space.
         if inputs.allSatisfy({ $0.text(at: $0.minimumFont, alignment: .center).singleLineWidth <= $0.source.width }) {
             return false
         }
-        let surfaces = inputs.map { probes.outline($0.source, $0.style) }
         let decoration = icons.compactMap { $0 } + surfaces.compactMap { $0?.frame }
         let groupBounds = decoration.reduce(source) { $0.union($1) }
         let original = groupBounds.insetBy(dx: -scale * 0.30, dy: -scale * 0.26)
@@ -269,7 +293,7 @@ extension TextRegion {
         guard !peers.contains(where: { $0.frame.intersects(original) }),
               Self.subtract(knownInk, from: original).allSatisfy({ isClear($0, background) }) else { return false }
 
-        let minimum = inputs.map(\.minimumFont).max() ?? scale
+        let minimum = inputs.map { filledRow ? $0.compactFont ?? $0.minimumFont : $0.minimumFont }.max() ?? scale
         let spacing = max(3, minimum * 0.33)
         let iconSide = icons.contains { $0 != nil } ? minimum * 1.20 : 0
         let texts = inputs.map { $0.text(at: minimum, alignment: .center) }
@@ -302,8 +326,8 @@ extension TextRegion {
         guard fits(sourcePart, around: [original], peers: peers, color: background, clear: isClear) else { return false }
         let shift = offset(at: top)
         if let strip { expand(at: strip, amount: addedHeight) }
-        masks.append(Mask(frame: original.offsetBy(dx: 0, dy: shift), color: background))
-        masks.append(Mask(frame: target.offsetBy(dx: 0, dy: shift), color: background))
+        masks.append(Mask(frame: original.offsetBy(dx: 0, dy: shift), color: background, labelIDs: memberIDs))
+        masks.append(Mask(frame: target.offsetBy(dx: 0, dy: shift), color: background, labelIDs: memberIDs))
         for (index, input) in inputs.enumerated() {
             let x = target.minX + CGFloat(index % columns) * (cellWidth + spacing)
             let y = top + shift + spacing + CGFloat(index / columns) * (cellHeight + spacing)
@@ -346,7 +370,8 @@ extension TextRegion {
 
     private mutating func erase(_ input: Input) {
         for region in input.members {
-            masks.append(Mask(frame: sourceFrame(region), color: region.appearance?.background ?? input.style.background))
+            masks.append(Mask(frame: sourceFrame(region), color: region.appearance?.background ?? input.style.background,
+                              labelIDs: [input.region.id]))
         }
     }
 
@@ -425,12 +450,19 @@ extension TextRegion {
         let result: RegionTranslation
         let style: TextAppearance
         let minimumFont: CGFloat
+        let compactFont: CGFloat?
 
         var source: CGRect { members.reduce(CGRect.null) { $0.union($1.frame) } }
+        func isBodyText(in width: CGFloat) -> Bool {
+            result.kind == .paragraph || (compactFont != nil && source.width >= width * 0.62 && region.rawText.count >= 14)
+        }
+
         var sizes: [CGFloat] {
             let reference = UIFont.systemFont(ofSize: 20, weight: .medium)
             let preferred = max(minimumFont, 20 * max(1, region.frame.height - 2) / reference.lineHeight * 0.93)
-            return preferred > minimumFont + 0.5 ? [preferred, minimumFont] : [minimumFont]
+            var sizes = preferred > minimumFont + 0.5 ? [preferred, minimumFont] : [minimumFont]
+            if let compactFont, compactFont < minimumFont { sizes.append(compactFont) }
+            return sizes
         }
 
         func text(at size: CGFloat, alignment: NSTextAlignment) -> NSAttributedString {
