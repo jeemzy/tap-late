@@ -13,6 +13,7 @@ import UIKit
     @ObservationIgnored private var scanningInbox = false
     @ObservationIgnored private var inboxActive = false
     @ObservationIgnored private var wakeups = CaptureWakeups()
+    @ObservationIgnored private var expiredCapture: CaptureWakeups.Expired?
     @ObservationIgnored private var newestInboxCapture: CaptureInbox.Entry?
     private static let inboxLog = Logger(subsystem: "com.jeemzy.taplate", category: "capture-handoff")
     var openSessionID: UUID?
@@ -20,18 +21,18 @@ import UIKit
     private(set) var isPreview = false
     @ObservationIgnored private var latestAdmission = 0
 
-    private init() {
+    init(directory: URL? = nil) {
         do {
             #if DEBUG
             isPreview = ProcessInfo.processInfo.arguments.contains("--ui-testing")
-            let directory = isPreview ? URL.temporaryDirectory.appendingPathComponent("TapLate-Preview-" + UUID().uuidString) : nil
+            let storage = directory ?? (isPreview ? URL.temporaryDirectory.appendingPathComponent("TapLate-Preview-" + UUID().uuidString) : nil)
             #else
-            let directory: URL? = nil
+            let storage = directory
             #endif
-            let repository = try DeviceSessionRepository(directory: directory)
+            let repository = try DeviceSessionRepository(directory: storage)
             self.repository = repository
             do {
-                let documents = isPreview ? repository.directory : URL.documentsDirectory
+                let documents = storage != nil ? repository.directory : URL.documentsDirectory
                 inbox = try CaptureInbox(documents: documents, storage: repository.directory)
             } catch {
                 self.error = "Translate Inbox could not be created. Free some storage, then reopen tap-late."
@@ -58,11 +59,13 @@ import UIKit
         }
     }
 
-    @discardableResult func importImage(_ data: Data, override: EngineConfiguration? = nil, captureID: UUID? = nil, opensViewer: Bool = true) async throws -> UUID {
+    @discardableResult func importImage(_ data: Data, override: EngineConfiguration? = nil, captureID: UUID? = nil,
+                                        opensViewer: Bool = true,
+                                        normalize: @escaping @MainActor @Sendable (Data) async throws -> CapturedImage = { try await ImageImport.normalize($0) }) async throws -> UUID {
         guard let coordinator else { throw CocoaError(.fileWriteUnknown) }
         if opensViewer { latestAdmission += 1 }
         let ticket = latestAdmission
-        let id = try await coordinator.importImage(data, override: override, captureID: captureID, normalize: { try await ImageImport.normalize($0) })
+        let id = try await coordinator.importImage(data, override: override, captureID: captureID, normalize: normalize)
         if opensViewer, ticket == latestAdmission, coordinator.sessions.contains(where: { $0.id == id }) { openSessionID = id }
         return id
     }
@@ -107,9 +110,13 @@ import UIKit
         } catch { self.error = error.localizedDescription }
     }
 
-    func watchInbox(active: Bool) async {
+    func setInboxActive(_ active: Bool) {
         inboxActive = active
         coordinator?.setActive(active)
+    }
+
+    func watchInbox(active: Bool) async {
+        setInboxActive(active)
         guard active else { return }
         while !Task.isCancelled {
             await scanInbox()
@@ -129,43 +136,59 @@ import UIKit
         }
     }
 
-    func scanInbox() async {
+    func scanInbox(at now: Date? = nil,
+                   normalize: @escaping @MainActor @Sendable (Data) async throws -> CapturedImage = { try await ImageImport.normalize($0) }) async {
         guard inboxActive, !scanningInbox, let inbox, let repository, coordinator != nil else { return }
         scanningInbox = true
         defer { scanningInbox = false }
         do {
-            let entries = try inbox.ready()
+            let entries = try inbox.ready(at: now ?? Date())
             if !entries.isEmpty { Self.inboxLog.debug("Completed inbox files discovered: \(entries.count)") }
             for entry in entries {
                 guard inboxActive else { break }
                 let filename = entry.url.lastPathComponent
-                let targeted = inbox.isShortcutFile(entry) && wakeups.names.contains(filename)
+                let isShortcutFile = inbox.isShortcutFile(entry)
                 do {
                     if try !repository.hasReceivedCapture(entry.id) {
                         let bytes = try inbox.bytes(entry)
                         let isNewest = newestInboxCapture.map { $0.sortKey < entry.sortKey } ?? true
-                        try await importImage(bytes, captureID: entry.id, opensViewer: isNewest)
+                        try await importImage(bytes, captureID: entry.id, opensViewer: isNewest, normalize: normalize)
                         if isNewest { newestInboxCapture = entry }
                         Self.inboxLog.debug("Inbox capture admitted to translation queue")
                     }
-                    if targeted { wakeups.finish(filename) }
+                    // The Shortcut URL may have arrived while importImage was suspended.
+                    if isShortcutFile {
+                        wakeups.finish(filename)
+                        if let expiredCapture, expiredCapture.filename == filename {
+                            if error == expiredCapture.message { error = nil }
+                            self.expiredCapture = nil
+                        }
+                    }
                     try inbox.stored(entry)
                 } catch {
-                    if targeted, (error as? ImageImportError) == .invalid {
-                        wakeups.sawUnreadable(filename)
-                        continue
+                    if isShortcutFile, (error as? ImageImportError) == .invalid {
+                        if wakeups.names.contains(filename) {
+                            wakeups.sawUnreadable(filename)
+                            continue
+                        }
+                        if expiredCapture?.filename == filename {
+                            // Revisit this copy when its size or modification time changes.
+                            inbox.report(entry)
+                            continue
+                        }
                     }
-                    if targeted { wakeups.finish(filename) }
+                    if isShortcutFile { wakeups.finish(filename) }
                     inbox.report(entry)
                     self.error = "Could not import \(filename). " + error.localizedDescription
                         + " The inbox copy is still available. Replace it with a complete image or tap Retry."
                 }
             }
-            if inboxActive, let expired = wakeups.expired(at: Date()).last {
+            if inboxActive, let expired = try wakeups.expired(at: now ?? Date()).last(where: {
+                try !repository.hasReceivedCapture(inbox.id(forFilename: $0.filename))
+            }) {
                 Self.inboxLog.debug("Capture link expired before it could be imported")
-                error = expired.unreadable
-                    ? "The screenshot arrived but could not be opened as a complete PNG. Check Set Name and Save File in the Shortcut, then run it again."
-                    : "The screenshot did not arrive in Translate Inbox. Check that Save File uses the same LiveContainer guest and run the Shortcut again."
+                expiredCapture = expired
+                error = expired.message
             }
         } catch {
             self.error = "Translate Inbox could not be read. Check the guest’s Documents folder and reopen tap-late."

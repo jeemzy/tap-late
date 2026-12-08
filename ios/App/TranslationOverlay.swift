@@ -110,7 +110,8 @@ extension TextRegion {
                     continue
                 }
                 if let inline = inlineFrame(input, left: leftLimit, right: rightLimit, nextTop: nextTop,
-                                            alignment: align, other: other, bounds: bounds, clear: isClear) {
+                                            alignment: align, other: other, bounds: bounds, pictureInPicture: pictureInPicture,
+                                            clear: isClear) {
                     addLabel(input, frame: inline.0, text: inline.1)
                     continue
                 }
@@ -124,7 +125,8 @@ extension TextRegion {
                     let needed = ceil(max(0, box.minY + height + input.minimumFont * 0.35 - strip.midY))
                     let intro = CGRect(x: box.minX, y: box.minY, width: width,
                                        height: max(box.height, strip.midY - box.minY))
-                    if needed > 0, fits(intro, around: box, peers: other, color: input.style.background, clear: isClear) {
+                    if needed > 0, fits(intro, around: input.members.map(\.frame), peers: other,
+                                        color: input.style.background, clear: isClear) {
                         let shift = offset(at: box.minY)
                         expand(at: strip, amount: needed)
                         erase(input)
@@ -151,12 +153,18 @@ extension TextRegion {
 
     private func inlineFrame(_ input: Input, left: CGFloat, right: CGFloat, nextTop: CGFloat,
                              alignment: NSTextAlignment, other: [TextRegion], bounds: CGRect,
-                             clear: (CGRect, TextInk) -> Bool) -> (CGRect, NSAttributedString)? {
+                             pictureInPicture: Bool, clear: (CGRect, TextInk) -> Bool) -> (CGRect, NSAttributedString)? {
         let source = input.source
+        let sourceFrames = input.members.map(\.frame)
         let prose = input.result.kind == .paragraph || input.result.kind == .processingTime
         // Wide text already has a usable column, which may have subtle field borders.
         let keepColumn = prose || source.width >= bounds.width * 0.62
-        for font in input.sizes {
+        var sizes = input.sizes
+        if pictureInPicture, input.result.kind == .paragraph {
+            // A wrapped paragraph can use the blank space inside its field at a body-text size.
+            sizes.append(input.minimumFont * 0.67)
+        }
+        for font in sizes {
             let text = input.text(at: font, alignment: alignment)
             let desired = keepColumn ? source.width : max(source.width, text.singleLineWidth + 2)
             let wide = min(right - left, desired)
@@ -177,7 +185,7 @@ extension TextRegion {
                 let origins = prose || abs(centered - source.minY) < 0.1 ? [source.minY] : [source.minY, centered]
                 for y in origins where y >= bounds.minY && y + height <= bottom + 0.001 {
                     let candidate = CGRect(x: x, y: y, width: width, height: height)
-                    if fits(candidate, around: source, peers: other, color: input.style.background, clear: clear) {
+                    if fits(candidate, around: sourceFrames, peers: other, color: input.style.background, clear: clear) {
                         return (candidate, text)
                     }
                 }
@@ -205,7 +213,7 @@ extension TextRegion {
                 let x = trailing ? outline.frame.maxX - width : outline.frame.minX
                 let frame = CGRect(x: x, y: outline.frame.midY - height / 2, width: width, height: height)
                 guard bounds.contains(frame), frame.maxY < max(nextTop, outline.frame.maxY + 1),
-                      fits(frame, around: original, peers: other,
+                      fits(frame, around: [original], peers: other,
                            color: outline.surrounding ?? input.style.background, clear: clear) else { continue }
                 masks.append(.init(frame: original.offsetBy(dx: 0, dy: offset(at: source.minY)),
                                    color: outline.surrounding ?? input.style.background))
@@ -291,7 +299,7 @@ extension TextRegion {
         }
         let sourcePart = CGRect(x: target.minX, y: top, width: target.width,
                                 height: max(1, min(target.maxY, strip?.midY ?? target.maxY) - top))
-        guard fits(sourcePart, around: original, peers: peers, color: background, clear: isClear) else { return false }
+        guard fits(sourcePart, around: [original], peers: peers, color: background, clear: isClear) else { return false }
         let shift = offset(at: top)
         if let strip { expand(at: strip, amount: addedHeight) }
         masks.append(Mask(frame: original.offsetBy(dx: 0, dy: shift), color: background))
@@ -320,7 +328,7 @@ extension TextRegion {
         let font = input.minimumFont
         let mark = CGRect(x: frame.maxX + 3, y: frame.midY - font * 0.69, width: font * 2.1, height: font * 1.38)
         guard mark.maxX <= right, bounds.contains(mark),
-              fits(mark, around: .null, peers: peers, color: Self.blackOnWhite.background, clear: clear) else { return }
+              fits(mark, around: [], peers: peers, color: Self.blackOnWhite.background, clear: clear) else { return }
         let paint = mark.offsetBy(dx: 0, dy: offset(at: frame.minY))
         let text = OverlayTextLabel.text(.init(source: nil, translation: "EN"), font: .systemFont(ofSize: font, weight: .semibold),
                                          foreground: Self.blackOnWhite.foreground)
@@ -390,10 +398,10 @@ extension TextRegion {
         }
     }
 
-    private func fits(_ frame: CGRect, around source: CGRect, peers: [TextRegion], color: TextInk,
+    private func fits(_ frame: CGRect, around sources: [CGRect], peers: [TextRegion], color: TextInk,
                       clear: (CGRect, TextInk) -> Bool) -> Bool {
         guard !peers.contains(where: { !$0.frame.intersection(frame).isEmpty }) else { return false }
-        return Self.subtract([source], from: frame).allSatisfy { clear($0, color) }
+        return Self.subtract(sources, from: frame).allSatisfy { clear($0, color) }
     }
 
     private static func subtract(_ masks: [CGRect], from frame: CGRect) -> [CGRect] {

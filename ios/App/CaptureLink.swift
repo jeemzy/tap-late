@@ -53,6 +53,13 @@ struct CaptureWakeups {
     struct Expired: Equatable {
         let filename: String
         let unreadable: Bool
+
+        var message: String {
+            if unreadable {
+                return "\(filename) arrived but could not be opened as a complete PNG. Check Set Name and Save File in the Shortcut, then run it again."
+            }
+            return "Expected \(filename) in Translate Inbox. Check the saved filename and guest folder in the Shortcut, then run it again."
+        }
     }
 
     private struct Request {

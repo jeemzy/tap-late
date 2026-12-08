@@ -73,16 +73,18 @@ public struct TranslationUnit: Equatable, Sendable {
             var paragraph = [current]
             var line = current
             var start = index + 1
-            while paragraph.count < 12, prose(line), let last = line.rawText.trimmingCharacters(in: .whitespacesAndNewlines).last,
+            while paragraph.count < 12, prose(line, continuation: paragraph.count > 1),
+                  let last = line.rawText.trimmingCharacters(in: .whitespacesAndNewlines).last,
                   !"。！？!?；;：:".contains(last) {
                 let possible = ordered.indices.dropFirst(start).prefix(while: {
                     ordered[$0].rect.y <= line.rect.y + 2.1 * line.rect.height
                 })
                 let candidates = possible.filter { idx in
                     let next = ordered[idx]
-                    return !consumed.contains(next.id) && !chrome.contains(next.id) &&
-                        closeBelow(line, next, center: false) && prose(next, continuation: true) &&
-                        sameInk(line.appearance, next.appearance)
+                    guard !consumed.contains(next.id), !chrome.contains(next.id),
+                          closeBelow(line, next, center: false), sameInk(line.appearance, next.appearance) else { return false }
+                    return prose(next, continuation: true) ||
+                        (paragraph.count > 1 && shortSentenceEnding(next))
                 }
                 guard candidates.count == 1, let nextIndex = candidates.first else { break }
                 let next = ordered[nextIndex]
@@ -124,6 +126,12 @@ public struct TranslationUnit: Equatable, Sendable {
         let han = text.unicodeScalars.count { (0x3400...0x9fff).contains($0.value) }
         return han >= (continuation ? 7 : 9) && region.rect.width >= region.rect.height * (continuation ? 5 : 8) &&
             !protected(text) && interfaceTerms[text] == nil && !PriceAmount.candidates(in: text).contains { $0.detected != nil }
+    }
+
+    private static func shortSentenceEnding(_ region: TextRegion) -> Bool {
+        let text = region.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return region.rect.width <= region.rect.height * 7 &&
+            text.range(of: #"\A\p{Han}{1,6}[。！？!?.]\z"#, options: .regularExpression) != nil
     }
 
     private static func protected(_ text: String) -> Bool {

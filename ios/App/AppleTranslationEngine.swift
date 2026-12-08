@@ -184,6 +184,8 @@ enum VisionRecognition {
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
         request.usesLanguageCorrection = true
+        // Full-height screenshots can have readable form text well below Vision's default fraction.
+        request.minimumTextHeight = min(request.minimumTextHeight, max(0.008, 10 / Float(image.height)))
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         try Task.checkCancellation()
         let observations = (request.results ?? []).sorted { a, b in

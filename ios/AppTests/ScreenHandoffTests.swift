@@ -6,6 +6,92 @@ import TapLateCore
 @testable import TapLate
 
 @MainActor struct ScreenHandoffTests {
+    @Test func linkArrivingDuringImportDoesNotWarnOrCreateADuplicate() async throws {
+        let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = AppModel(directory: directory)
+        let inbox = try #require(model.inbox)
+        let link = try #require(CaptureLink(url: URL(string: "taplate://import?capture=20261203-074600-012-9")!))
+        let file = inbox.documents.appendingPathComponent(link.filename)
+        let now = Date()
+        try testImage().data.write(to: file)
+        _ = try inbox.ready(at: now.addingTimeInterval(-1))
+        model.setInboxActive(true)
+        defer { model.setInboxActive(false) }
+
+        await model.scanInbox(at: now) { data in
+            model.acceptURL(link.url)
+            return try await ImageImport.normalize(data)
+        }
+        model.acceptURL(link.url)
+        await model.scanInbox(at: now.addingTimeInterval(6))
+
+        let id = inbox.id(forFilename: link.filename)
+        #expect(model.openSessionID == id)
+        #expect(model.coordinator?.sessions.map(\.id) == [id])
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(model.error == nil)
+    }
+
+    @Test func openingAnotherScreenshotStillReportsWhichCaptureIsMissing() async throws {
+        let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = AppModel(directory: directory)
+        let inbox = try #require(model.inbox)
+        let link = try #require(CaptureLink(url: URL(string: "taplate://import?capture=20261203-074600-012-9")!))
+        let file = inbox.documents.appendingPathComponent("another-screenshot.png")
+        let now = Date()
+        try testImage().data.write(to: file)
+        _ = try inbox.ready(at: now.addingTimeInterval(-1))
+        model.setInboxActive(true)
+        defer { model.setInboxActive(false) }
+
+        model.acceptURL(link.url)
+        await model.scanInbox(at: now)
+        #expect(model.openSessionID == inbox.id(forFilename: file.lastPathComponent))
+        #expect(model.error == nil)
+
+        await model.scanInbox(at: now.addingTimeInterval(6))
+        #expect(model.error?.contains(link.filename) == true)
+
+        let expected = inbox.documents.appendingPathComponent(link.filename)
+        try testImage().data.write(to: expected)
+        await model.scanInbox(at: now.addingTimeInterval(7))
+        #expect(model.error?.contains(link.filename) == true)
+        await model.scanInbox(at: now.addingTimeInterval(8))
+        #expect(model.error == nil)
+        #expect(try model.repository?.hasReceivedCapture(inbox.id(forFilename: link.filename)) == true)
+    }
+
+    @Test func incompleteCopyKeepsItsTimeoutUntilTheFileCompletes() async throws {
+        let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = AppModel(directory: directory)
+        let inbox = try #require(model.inbox)
+        let link = try #require(CaptureLink(url: URL(string: "taplate://import?capture=20261203-074600-012-9")!))
+        let file = inbox.documents.appendingPathComponent(link.filename)
+        let complete = testImage().data
+        let now = Date()
+        try Data(complete.prefix(28)).write(to: file)
+        _ = try inbox.ready(at: now.addingTimeInterval(-1))
+        model.setInboxActive(true)
+        defer { model.setInboxActive(false) }
+
+        model.acceptURL(link.url)
+        await model.scanInbox(at: now)
+        await model.scanInbox(at: now.addingTimeInterval(6))
+        let timeout = try #require(model.error)
+        #expect(timeout.contains(link.filename) && timeout.contains("complete PNG"))
+        await model.scanInbox(at: now.addingTimeInterval(7))
+        #expect(model.error == timeout)
+
+        try complete.write(to: file)
+        await model.scanInbox(at: now.addingTimeInterval(8))
+        await model.scanInbox(at: now.addingTimeInterval(9))
+        #expect(model.openSessionID == inbox.id(forFilename: link.filename))
+        #expect(model.error == nil)
+    }
+
     @Test func waitsForCompletedCopyAndKeepsReceiptAfterRestart() async throws {
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -123,6 +123,40 @@ import TapLateCore
         #expect(layout.height == 145)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func wrappedNotesUseOnlyBlankSpaceInsideTheField(pictureInPicture: Bool, hasAccessory: Bool) throws {
+        let size = CGSize(width: 420, height: 258)
+        let field = CGRect(x: 24, y: 42, width: 370, height: 156)
+        let first = region("first", "此备注信息入仓时会[打印贴到快递外包装]便于仓库人",
+                           CGRect(x: 37, y: 52, width: 333, height: 16))
+        let second = region("second", "员处理时查阅，此备注只对当前快递单号生效，不对订单生",
+                            CGRect(x: 37, y: 73, width: 333, height: 16))
+        let ending = region("ending", "效。", CGRect(x: 37, y: 94, width: 26, height: 16))
+        let button = region("button", "保存备注", CGRect(x: 168, y: 216, width: 85, height: 16))
+        let regions = [first, second, ending, button]
+        let body = "When the parcel arrives, this note will be printed and attached to its outer packaging for warehouse staff. It applies only to this tracking number and does not apply to the order."
+        let unit = try #require(TranslationUnit.grouped(regions, width: 420, height: 258).first)
+        let result = RegionTranslation(source: unit.source, translation: body).placed(on: unit)
+        let accessory = CGRect(x: 316, y: 94, width: 26, height: 14)
+        let layout = TranslationOverlay(size: size, regions: regions, results: [unit.id: result],
+                                        minimumFont: pictureInPicture ? 28 : 13,
+                                        pictureInPicture: pictureInPicture, appearance: { $0.appearance },
+                                        isClear: { rect, _ in
+            field.insetBy(dx: 2, dy: 2).contains(rect) && (!hasAccessory || !rect.intersects(accessory))
+        })
+        if hasAccessory {
+            #expect(layout.labels["first"]?.detailsOnly != false)
+            #expect(layout.masks.isEmpty)
+            return
+        }
+        let label = try #require(layout.labels["first"])
+        #expect(label.text.string == body)
+        #expect(!label.detailsOnly)
+        #expect(field.insetBy(dx: 2, dy: 2).contains(label.frame))
+        #expect(layout.masks.map(\.frame) == [first.frame, second.frame, ending.frame])
+        #expect(layout.sourceFrame(button) == button.frame)
+    }
+
     @Test func protectsUnknownArtworkAndKeepsTheOriginalHitArea() {
         let item = region("a", "提交打包", CGRect(x: 240, y: 62, width: 45, height: 13))
         let layout = TranslationOverlay(size: CGSize(width: 300, height: 130), regions: [item],

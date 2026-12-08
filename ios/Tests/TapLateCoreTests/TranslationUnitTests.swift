@@ -43,6 +43,36 @@ struct TranslationUnitTests {
         #expect(units.last?.fixedTranslation == "Standard processing time: 2–5 working hours")
     }
 
+    @Test(arguments: [
+        "员处理时查阅，此备注只对当前快递单号生效，不对订单生",
+        "此备注对订单生",
+    ])
+    func keepsAShortSentenceEndingWithItsWrappedNotes(second: String) {
+        let gray = TextInk(red: 193, green: 193, blue: 193)
+        let first = "此备注信息入仓时会[打印贴到快递外包装]便于仓库人"
+        let raw = [
+            region("heading", "备注", y: 80, width: 31, ink: gray),
+            region("first", first, y: 116, width: 331, ink: gray),
+            region("second", second, y: 137, width: min(333, Double(second.count) * 13), ink: gray),
+            region("ending", "效。", y: 158, width: 25, ink: gray),
+            region("button", "保存备注", y: 218, width: 58, ink: gray),
+        ]
+        let units = TranslationUnit.grouped(raw, width: 420, height: 900)
+        #expect(units.map(\.regionIDs) == [["heading"], ["first", "second", "ending"], ["button"]])
+        #expect(units.first(where: { $0.id == "first" })?.source == first + second + "效。")
+    }
+
+    @Test func keepsShortControlsAndOtherColumnsOutOfWrappedNotes() {
+        let raw = [
+            region("first", "若您未填写具体打包要求，仓库将视情况自动去除", y: 160, ink: green),
+            region("second", "鞋盒和广告纸，以便节省更多包装空间", y: 181, ink: green),
+            region("button", "保存备注", y: 202, width: 60, ink: green),
+            region("other", "有效。", x: 190, y: 202, width: 44, ink: green),
+        ]
+        let units = TranslationUnit.grouped(raw, width: 390, height: 850)
+        #expect(units.map(\.regionIDs) == [["first", "second"], ["button"], ["other"]])
+    }
+
     @Test func doesNotJoinNeighboringColumnsOrProtectedDetails() {
         let raw = [
             region("left", "请填写您所需的特别说明", y: 160, width: 145, ink: red),

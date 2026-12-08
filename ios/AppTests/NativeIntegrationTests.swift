@@ -8,6 +8,35 @@ import TapLateCore
 @testable import TapLate
 
 @Suite @MainActor struct NativeIntegrationTests {
+    @Test func recognizesFaintNotesInAFullHeightScreenshot() async throws {
+        let size = CGSize(width: 440, height: 980)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let lines = [
+            "此备注信息入仓时会[打印贴到快递外包装]便于仓库人",
+            "员处理时查阅，此备注只对当前快递单号生效，不对订单生",
+            "效。",
+        ]
+        let image = try #require(UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor(white: 0.94, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 18, y: 390, width: 404, height: 165))
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont(name: "PingFangSC-Regular", size: 15) ?? UIFont.systemFont(ofSize: 15),
+                .foregroundColor: UIColor(white: 0.75, alpha: 1),
+            ]
+            for (index, line) in lines.enumerated() {
+                (line as NSString).draw(at: CGPoint(x: 32, y: 414 + index * 21), withAttributes: attributes)
+            }
+        }.cgImage)
+        let recognized = try await VisionRecognition.regions(in: image)
+        let text = recognized.map(\.rawText).joined()
+        #expect(text.contains("快递外包装"))
+        #expect(text.contains("快递单号"))
+        #expect(text.hasSuffix("效。") || text.hasSuffix("效."))
+    }
+
     @Test func `native import normalizes rotated images and rejects invalid input`() async throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
