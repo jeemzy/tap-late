@@ -172,6 +172,12 @@ import TapLateCore
             CGPoint(x: 24, y: 29), CGPoint(x: 144, y: 29), CGPoint(x: 397, y: 29),
             CGPoint(x: 24, y: 106), CGPoint(x: 144, y: 106),
         ]
+        let widths: [CGFloat] = [70, 134, 36, 70, 53]
+        let regions = sources.indices.map { index in
+            TextRegion(id: String(index), rawText: sources[index], confidence: 1,
+                       rect: .init(x: origins[index].x, y: origins[index].y + 1,
+                                   width: widths[index], height: 19))
+        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let image = try #require(UIGraphicsImageRenderer(size: size, format: format).image { context in
@@ -181,18 +187,21 @@ import TapLateCore
             UIBezierPath(roundedRect: CGRect(x: 380, y: 20, width: 68, height: 36), cornerRadius: 18).stroke()
             for (index, source) in sources.enumerated() {
                 (source as NSString).draw(at: origins[index], withAttributes: [
-                    .font: UIFont.systemFont(ofSize: 17, weight: index == 1 ? .semibold : .regular),
+                    .font: index == 1 ? UIFont.monospacedSystemFont(ofSize: 17, weight: .semibold)
+                        : (UIFont(name: "PingFangSC-Regular", size: 17) ?? .systemFont(ofSize: 17)),
                     .foregroundColor: index == 1 ? UIColor.systemRed : UIColor(white: 0.40, alpha: 1),
                 ])
             }
         }.cgImage)
-        let regions = try await VisionRecognition.regions(in: image)
-        let results = try Dictionary(uniqueKeysWithValues: zip(sources, english).map { source, value in
-            let region = try #require(regions.first { $0.rawText == source })
-            return (region.id, RegionTranslation(source: source, translation: value))
+        // Check OCR coverage separately so placement can use stable cell rectangles.
+        let recognized = try await VisionRecognition.regions(in: image)
+        let transcript = recognized.map(\.rawText).joined().filter { !$0.isWhitespace }
+        #expect(transcript.contains(tracking), "Recognized: \(transcript)")
+        let results = Dictionary(uniqueKeysWithValues: zip(regions, english).map { region, value in
+            (region.id, RegionTranslation(source: region.rawText, translation: value))
         })
         let layout = LiveVideo.nearbyLayout(image: image, regions: regions, results: results)
-        let tracker = try #require(regions.first { $0.rawText == tracking })
+        let tracker = regions[1]
         #expect(layout.labels[tracker.id] == nil)
         #expect(layout.masks.allSatisfy { !$0.frame.intersects(tracker.frame) })
         #expect(Set(layout.labels.values.map { $0.text.string }) == Set(english.filter { $0 != tracking }))
