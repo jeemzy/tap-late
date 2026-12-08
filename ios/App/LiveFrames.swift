@@ -118,7 +118,7 @@ final class LiveFrameSampler {
                                   appearance: { $0.appearance },
                                   probes: .init(outline: { rect, colors in
             ScreenshotInk.outline(image, around: rect, background: colors.background, foreground: colors.foreground,
-                                  allowsPaleFill: nearby)
+                                  nearby: nearby)
         }, mark: { ScreenshotInk.mark(image, in: $0, background: $1) },
            stretchable: { ScreenshotInk.stretchable(image, in: $0) },
            clearFilledControl: { ScreenshotInk.clearFilledControl(image, surface: $0, except: $1, fill: $2) }),

@@ -172,7 +172,10 @@ extension TextRegion {
                              alignment: NSTextAlignment, other: [TextRegion], bounds: CGRect,
                              clear: (CGRect, TextInk) -> Bool) -> (CGRect, NSAttributedString)? {
         let source = input.source
-        let sourceFrames = input.members.map(\.frame)
+        // Vision's rectangle can exclude antialiasing just outside the glyphs.
+        // Leave the peer checks in place when allowing this narrow fringe.
+        let fringe = input.compactFont.map { min($0 / 12, input.region.frame.height * 0.1) } ?? 0
+        let sourceFrames = input.members.map { $0.frame.insetBy(dx: -fringe, dy: -fringe) }
         let prose = input.isBodyText(in: bounds.width) || input.result.kind == .processingTime
         // Wide text already has a usable column, which may have subtle field borders.
         let keepColumn = prose || source.width >= bounds.width * 0.62

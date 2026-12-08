@@ -62,17 +62,18 @@ struct ScreenshotInk {
 
     /// A compact pill has matching top and bottom colored strokes on either side of the ink.
     static func outline(_ image: CGImage, around source: CGRect, background: TextInk,
-                        foreground: TextInk, allowsPaleFill: Bool = false) -> TranslationOverlay.Outline? {
+                        foreground: TextInk, nearby: Bool = false) -> TranslationOverlay.Outline? {
         let saturation = Int(max(background.red, background.green, background.blue))
             - Int(min(background.red, background.green, background.blue))
-        if saturation >= (allowsPaleFill ? 8 : 13) {
+        if saturation >= (nearby ? 8 : 13) {
             let filledArea = source.insetBy(dx: -source.height * 3.2, dy: -source.height * 1.15)
             if let raster = raster(image, in: filledArea, limit: 240),
                let filled = filledControl(raster, around: raster.local(source), fill: background) {
                 return filled
             }
         }
-        let area = source.insetBy(dx: -source.height * 0.86, dy: -source.height * 0.72).integral
+        let sideRoom: CGFloat = nearby ? 1.35 : 0.86
+        let area = source.insetBy(dx: -source.height * sideRoom, dy: -source.height * 0.72).integral
         guard let raster = raster(image, in: area, limit: 160) else { return nil }
         let local = raster.local(source)
         let x0 = max(0, Int(local.minX + local.width * 0.10))
@@ -93,8 +94,11 @@ struct ScreenshotInk {
         func side(_ x: Int) -> Bool {
             band.contains { raster.ink(x, $0).distanceSquared(to: edge) < 70 * 70 }
         }
-        guard let left = (0..<max(0, Int(local.minX))).first(where: side),
-              let right = (min(raster.width, Int(local.maxX.rounded(.up)))..<raster.width).last(where: side),
+        let leftBand = 0..<max(0, Int(local.minX))
+        let rightBand = min(raster.width, Int(local.maxX.rounded(.up)))..<raster.width
+        let left = nearby ? leftBand.last(where: side) : leftBand.first(where: side)
+        let right = nearby ? rightBand.first(where: side) : rightBand.last(where: side)
+        guard let left, let right,
               left > 0, right < raster.width - 1 else { return nil }
         return .init(frame: raster.frame(x: left, y: top, width: right - left + 1, height: bottom - top + 1), stroke: edge)
     }
